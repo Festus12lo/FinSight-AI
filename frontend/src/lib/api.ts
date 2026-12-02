@@ -1,0 +1,362 @@
+import { clearAuthSession, getToken, setAuthSession } from "./auth";
+import type {
+  AIChatMessage,
+  AIChatResponse,
+  AIInsightsResponse,
+  AlertItem,
+  AuthTokenResponse,
+  BudgetGoal,
+  CategoryPredictResponse,
+  CSVImportResponse,
+  CSVPreviewResponse,
+  DashboardResponse,
+  MLInsightsResponse,
+  PersonaType,
+  SavingsGoal,
+  SipSimulateResponse,
+  Transaction,
+  TransactionPage,
+  User,
+} from "./types";
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
+
+async function apiFetch<T>(
+  path: string,
+  init?: RequestInit,
+  requireAuth = true
+): Promise<T> {
+  const token = getToken();
+  const headers = new Headers(init?.headers);
+  if (requireAuth && token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(`${API_BASE}/api/v1${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+
+  if (res.status === 401 && requireAuth) {
+    clearAuthSession();
+    throw new Error("UNAUTHORIZED");
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(text || `API error ${res.status}`);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return res.json() as Promise<T>;
+}
+
+// --- Auth ---
+
+export async function loginWithDemo(
+  profile: "student_1000" | "student_500" | "salaried"
+): Promise<AuthTokenResponse> {
+  const res = await apiFetch<AuthTokenResponse>(
+    "/auth/demo-login",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile }),
+    },
+    false
+  );
+  setAuthSession(res.access_token, res.user);
+  return res;
+}
+
+export async function loginUser(
+  email: string,
+  password: string
+): Promise<AuthTokenResponse> {
+  const res = await apiFetch<AuthTokenResponse>(
+    "/auth/login",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    },
+    false
+  );
+  setAuthSession(res.access_token, res.user);
+  return res;
+}
+
+export async function registerUser(payload: {
+  name: string;
+  email: string;
+  password: string;
+  persona_type: PersonaType;
+  monthly_income_target: number;
+}): Promise<AuthTokenResponse> {
+  const res = await apiFetch<AuthTokenResponse>(
+    "/auth/register",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    false
+  );
+  setAuthSession(res.access_token, res.user);
+  return res;
+}
+
+export function fetchMe(): Promise<User> {
+  return apiFetch<User>("/auth/me");
+}
+
+// --- Dashboard & ML ---
+
+export function fetchDashboard(params: {
+  months: number;
+  forecastMonths?: number;
+  accountId?: number | null;
+}): Promise<DashboardResponse> {
+  const sp = new URLSearchParams({
+    months: String(params.months),
+    forecast_months: String(params.forecastMonths ?? 4),
+  });
+  if (params.accountId) sp.set("account_id", String(params.accountId));
+  return apiFetch<DashboardResponse>(`/dashboard?${sp.toString()}`);
+}
+
+export function fetchMLInsights(accountId?: number | null): Promise<MLInsightsResponse> {
+  const suffix = accountId ? `?account_id=${accountId}` : "";
+  return apiFetch<MLInsightsResponse>(`/ml/insights${suffix}`);
+}
+
+export function predictCategoryML(payload: {
+  merchant: string;
+  description: string;
+  amount: number;
+  payment_method: string;
+}): Promise<CategoryPredictResponse> {
+  return apiFetch<CategoryPredictResponse>("/ml/predict-category", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function simulateSipML(payload: {
+  initial_corpus: number;
+  monthly_contribution: number;
+  annual_step_up_pct: number;
+  years: number;
+  expected_cagr_pct: number;
+}): Promise<SipSimulateResponse> {
+  return apiFetch<SipSimulateResponse>("/ml/simulate-sip", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAlertStatus(
+  alertId: number,
+  status: "open" | "legitimate" | "dismissed"
+): Promise<AlertItem> {
+  return apiFetch<AlertItem>(`/alerts/${alertId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+}
+
+// --- Transactions ---
+
+export function fetchTransactions(params: {
+  search?: string;
+  category?: string | null;
+  accountId?: number | null;
+  paymentMethod?: string | null;
+  limit?: number;
+  offset?: number;
+}): Promise<TransactionPage> {
+  const sp = new URLSearchParams({
+    limit: String(params.limit ?? 15),
+    offset: String(params.offset ?? 0),
+  });
+  if (params.search?.trim()) sp.set("search", params.search.trim());
+  if (params.category) sp.set("category", params.category);
+  if (params.accountId) sp.set("account_id", String(params.accountId));
+  if (params.paymentMethod) sp.set("payment_method", params.paymentMethod);
+  return apiFetch<TransactionPage>(`/transactions?${sp.toString()}`);
+}
+
+export function createTransaction(payload: {
+  account_id: number;
+  tx_date: string;
+  merchant: string;
+  description: string;
+  amount: number;
+  category: string;
+  tx_type: "income" | "expense" | "sip_goal";
+  payment_method: string;
+  is_recurring: boolean;
+  split_status?: "owed_to_me" | "i_owe" | "settled" | null;
+  split_counterparty?: string | null;
+}): Promise<Transaction> {
+  return apiFetch<Transaction>("/transactions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTransaction(
+  txId: number,
+  payload: Partial<{
+    account_id: number;
+    tx_date: string;
+    merchant: string;
+    description: string;
+    amount: number;
+    category: string;
+    payment_method: string;
+    is_recurring: boolean;
+    split_status: "owed_to_me" | "i_owe" | "settled" | null;
+  }>
+): Promise<Transaction> {
+  return apiFetch<Transaction>(`/transactions/${txId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteTransaction(txId: number): Promise<void> {
+  return apiFetch<void>(`/transactions/${txId}`, { method: "DELETE" });
+}
+
+export function previewCsvImport(file: File): Promise<CSVPreviewResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  return apiFetch<CSVPreviewResponse>("/transactions/import-csv/preview", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function importTransactionsCsv(
+  accountId: number,
+  file: File
+): Promise<CSVImportResponse> {
+  const form = new FormData();
+  form.append("account_id", String(accountId));
+  form.append("file", file);
+  return apiFetch<CSVImportResponse>("/transactions/import-csv", {
+    method: "POST",
+    body: form,
+  });
+}
+
+// --- Budgets, Goals & Reports ---
+
+export function fetchBudgets(): Promise<BudgetGoal[]> {
+  return apiFetch<BudgetGoal[]>("/budgets");
+}
+
+export function upsertBudget(category: string, monthly_limit: number): Promise<BudgetGoal> {
+  return apiFetch<BudgetGoal>("/budgets", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ category, monthly_limit }),
+  });
+}
+
+export function applyBudgetRecommendations(): Promise<BudgetGoal[]> {
+  return apiFetch<BudgetGoal[]>("/budgets/apply-recommendations", {
+    method: "POST",
+  });
+}
+
+export function fetchGoals(): Promise<SavingsGoal[]> {
+  return apiFetch<SavingsGoal[]>("/goals");
+}
+
+export function createGoal(payload: {
+  title: string;
+  target_amount: number;
+  current_amount: number;
+  monthly_contribution: number;
+  target_date?: string | null;
+}): Promise<SavingsGoal> {
+  return apiFetch<SavingsGoal>("/goals", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateGoal(
+  goalId: number,
+  payload: Partial<{
+    title: string;
+    target_amount: number;
+    current_amount: number;
+    monthly_contribution: number;
+  }>
+): Promise<SavingsGoal> {
+  return apiFetch<SavingsGoal>(`/goals/${goalId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteGoal(goalId: number): Promise<void> {
+  return apiFetch<void>(`/goals/${goalId}`, { method: "DELETE" });
+}
+
+export async function downloadReport(format: "pdf" | "csv", months = 12): Promise<void> {
+  const token = getToken();
+  const res = await fetch(`${API_BASE}/api/v1/reports/export?format=${format}&months=${months}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error(`Export failed (${res.status})`);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `finsight-report.${format}`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// --- AI Copilot ---
+
+export function fetchAIInsights(accountId?: number | null): Promise<AIInsightsResponse> {
+  const suffix = accountId ? `?account_id=${accountId}` : "";
+  return apiFetch<AIInsightsResponse>(`/ai/insights${suffix}`);
+}
+
+export function sendAIChat(
+  question: string,
+  history: AIChatMessage[]
+): Promise<AIChatResponse> {
+  return apiFetch<AIChatResponse>("/ai/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question, history }),
+  });
+}
+
+export function resetDemoData(
+  profile?: "student_1000" | "student_500" | "salaried"
+): Promise<{ status: string; profile: string; message: string }> {
+  const suffix = profile ? `?profile=${profile}` : "";
+  return apiFetch<{ status: string; profile: string; message: string }>(
+    `/demo/reset${suffix}`,
+    { method: "POST" }
+  );
+}
