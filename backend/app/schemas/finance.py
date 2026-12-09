@@ -110,6 +110,7 @@ class TransactionUpdate(BaseModel):
 
 class TransactionRead(TransactionBase):
     id: int
+    reference_id: str | None = None
     source: str
     account_name: str | None = None
     model_config = ConfigDict(from_attributes=True)
@@ -173,8 +174,50 @@ class CSVPreviewResponse(BaseModel):
 class CSVImportResponse(BaseModel):
     imported_count: int
     skipped_count: int
+    duplicate_count: int = 0
     categories_assigned: dict[str, int]
     sample_transactions: list[TransactionRead]
+
+
+class StatementPreviewRow(BaseModel):
+    tx_date: date
+    merchant: str
+    description: str
+    amount: float
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"]
+    payment_method: str
+    predicted_category: str
+    confidence: float
+    prediction_method: str
+    reference_id: str | None = None
+    dedup_hash: str
+    is_duplicate: bool = False
+
+
+class StatementPreviewResponse(BaseModel):
+    detected_format: str
+    rows: list[StatementPreviewRow]
+    skipped_count: int
+    duplicate_count: int
+
+
+class StatementConfirmRow(BaseModel):
+    tx_date: date
+    merchant: str = Field(..., min_length=1, max_length=140)
+    description: str = Field(default="", max_length=255)
+    amount: float
+    category: str = Field(..., min_length=1, max_length=64)
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"] = "expense"
+    payment_method: str = Field(default="UPI", max_length=32)
+    reference_id: str | None = Field(default=None, max_length=80)
+    dedup_hash: str | None = Field(default=None, max_length=64)
+    is_recurring: bool = False
+
+
+class StatementConfirmRequest(BaseModel):
+    account_id: int
+    skip_duplicates: bool = True
+    rows: list[StatementConfirmRow]
 
 
 # --- Budgets & Savings Goals (Module 6) ---

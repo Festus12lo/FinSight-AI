@@ -1,7 +1,4 @@
 from collections import Counter
-import csv
-from datetime import date, datetime
-import io
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,146 +7,236 @@ from app.schemas.finance import (
     CSVImportResponse,
     CSVPreviewResponse,
     CSVPreviewRow,
+    StatementConfirmRequest,
+    StatementPreviewResponse,
+    StatementPreviewRow,
     TransactionRead,
 )
 from app.services.ml.categorizer import predict_category, train_categorizer
-
-DATE_FORMATS = ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d")
-
-
-def _parse_date(raw: str) -> date | None:
-    cleaned = raw.strip()
-    for fmt in DATE_FORMATS:
-        try:
-            return datetime.strptime(cleaned, fmt).date()
-        except ValueError:
-            continue
-    return None
+from app.services.statement_parser import (
+    ParsedStatementRow,
+    StatementParseError,
+    compute_dedup_hash,
+    parse_csv_statement,
+    parse_pdf_statement,
+)
 
 
-def _parse_amount(raw: str) -> float | None:
-    cleaned = (
-        raw.strip()
-        .replace("₹", "")
-        .replace("Rs.", "")
-        .replace("Rs", "")
-        .replace("$", "")
-        .replace(",", "")
-    )
-    if cleaned.startswith("(") and cleaned.endswith(")"):
-        cleaned = f"-{cleaned[1:-1]}"
+def _decode_csv_bytes(raw_bytes: bytes) -> str:
     try:
-        return round(float(cleaned), 2)
-    except ValueError:
-        return None
+        return raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw_bytes.decode("latin-1")
 
 
-def _infer_payment_rail(merchant: str, description: str, explicit: str | None) -> str:
-    if explicit and explicit.strip():
-        return explicit.strip()[:32]
-    text = f"{merchant} {description}".lower()
-    if "upi lite" in text:
-        return "UPI Lite"
-    if "neft" in text or "imps" in text or "salary" in text or "payroll" in text:
-        return "NEFT/IMPS"
-    if "credit" in text or "card" in text:
-        return "Credit Card"
-    if "cash" in text:
-        return "Cash"
-    if "sip" in text or "auto" in text:
-        return "Auto-Debit"
-    return "UPI"
+def _infer_tx_type(amount: float, category: str) -> str:
+    if amount > 0:
+        return "income"
+    if category == "SIP & Savings":
+        return "sip_goal"
+    if category == "Transfer":
+        return "transfer"
+    return "expense"
 
 
-def _parse_csv_rows(
-    csv_text: str,
-    user_history: list[Transaction],
-) -> tuple[list[tuple[date, str, str, float, str, str, float, str]], int]:
-    reader = csv.DictReader(io.StringIO(csv_text.strip()))
-    if not reader.fieldnames:
-        return [], 0
+def _classify_parsed_rows(
+    parsed_rows: list[ParsedStatementRow],
+    history: list[Transaction],
+    account_id: int,
+    existing_hashes: set[str],
+) -> list[StatementPreviewRow]:
+    pipeline = train_categorizer(history)
+    seen_in_file: set[str] = set()
+    output: list[StatementPreviewRow] = []
 
-    header_map = {name.strip().lower(): name for name in reader.fieldnames if name}
-
-    def pick_col(*candidates: str) -> str | None:
-        for c in candidates:
-            if c in header_map:
-                return header_map[c]
-        return None
-
-    date_col = pick_col("date", "tx_date", "transaction date", "posted date", "value date")
-    merchant_col = pick_col("merchant", "payee", "name", "narration", "description", "particulars")
-    desc_col = pick_col("description", "narration", "particulars", "memo", "notes")
-    amount_col = pick_col("amount", "amt", "value")
-    debit_col = pick_col("debit", "withdrawal", "outflow")
-    credit_col = pick_col("credit", "deposit", "inflow")
-    category_col = pick_col("category", "type")
-    rail_col = pick_col("payment_method", "payment_rail", "mode", "rail")
-
-    pipeline = train_categorizer(user_history)
-    parsed_rows: list[tuple[date, str, str, float, str, str, float, str]] = []
-    skipped = 0
-
-    for row in reader:
-        raw_date = row.get(date_col, "") if date_col else ""
-        parsed_date = _parse_date(raw_date)
-        if parsed_date is None:
-            skipped += 1
-            continue
-
-        amount: float | None = None
-        if amount_col and row.get(amount_col):
-            amount = _parse_amount(row[amount_col])
-        elif debit_col or credit_col:
-            credit_val = _parse_amount(row.get(credit_col, "") or "0") if credit_col else 0.0
-            debit_val = _parse_amount(row.get(debit_col, "") or "0") if debit_col else 0.0
-            if credit_val is not None and debit_val is not None:
-                amount = round(abs(credit_val) - abs(debit_val), 2)
-
-        if amount is None or abs(amount) < 1e-9:
-            skipped += 1
-            continue
-
-        merchant = (row.get(merchant_col, "") if merchant_col else "").strip() or "Imported Merchant"
-        description = (row.get(desc_col, "") if desc_col else "").strip() or merchant
-        rail = _infer_payment_rail(merchant, description, row.get(rail_col) if rail_col else None)
-        explicit_cat = (row.get(category_col, "") if category_col else "").strip()
-
-        if explicit_cat:
-            pred_cat, conf, method = explicit_cat[:64], 1.0, "csv_column"
+    for row in parsed_rows:
+        if row.explicit_category:
+            pred_cat, conf, method = row.explicit_category, 1.0, "csv_column"
         else:
             pred = predict_category(
-                merchant=merchant,
-                description=description,
-                amount=amount,
-                payment_method=rail,
+                merchant=row.merchant,
+                description=row.description,
+                amount=row.amount,
+                payment_method=row.payment_method,
                 pipeline=pipeline,
             )
             pred_cat, conf, method = pred.category, pred.confidence, pred.method
 
-        parsed_rows.append(
-            (parsed_date, merchant[:140], description[:255], amount, rail, pred_cat, conf, method)
+        dedup_hash = compute_dedup_hash(
+            account_id=account_id,
+            tx_date=row.tx_date,
+            amount=row.amount,
+            description=row.description,
+            reference_id=row.reference_id,
+        )
+        is_dup = dedup_hash in existing_hashes or dedup_hash in seen_in_file
+        seen_in_file.add(dedup_hash)
+
+        output.append(
+            StatementPreviewRow(
+                tx_date=row.tx_date,
+                merchant=row.merchant,
+                description=row.description,
+                amount=row.amount,
+                tx_type=_infer_tx_type(row.amount, pred_cat),  # type: ignore[arg-type]
+                payment_method=row.payment_method,
+                predicted_category=pred_cat,
+                confidence=conf,
+                prediction_method=method,
+                reference_id=row.reference_id,
+                dedup_hash=dedup_hash,
+                is_duplicate=is_dup,
+            )
+        )
+    return output
+
+
+def preview_statement_transactions(
+    db: Session,
+    user: User,
+    account_id: int,
+    filename: str,
+    raw_bytes: bytes,
+    pdf_password: str | None = None,
+) -> StatementPreviewResponse:
+    """Parse CSV or PDF Indian bank/UPI statement, run ML categorizer, and flag duplicates."""
+    is_pdf = filename.lower().endswith(".pdf") or raw_bytes[:4] == b"%PDF"
+    if is_pdf:
+        detected, parsed_rows, skipped = parse_pdf_statement(raw_bytes, password=pdf_password)
+    else:
+        csv_text = _decode_csv_bytes(raw_bytes)
+        detected, parsed_rows, skipped = parse_csv_statement(csv_text)
+
+    history = list(db.scalars(select(Transaction).where(Transaction.user_id == user.id)).all())
+    existing_hashes = {
+        h
+        for h in db.scalars(
+            select(Transaction.dedup_hash).where(
+                Transaction.user_id == user.id,
+                Transaction.account_id == account_id,
+                Transaction.dedup_hash.is_not(None),
+            )
+        ).all()
+        if h
+    }
+
+    preview_rows = _classify_parsed_rows(parsed_rows, history, account_id, existing_hashes)
+    dup_count = sum(1 for r in preview_rows if r.is_duplicate)
+    return StatementPreviewResponse(
+        detected_format=detected,
+        rows=preview_rows,
+        skipped_count=skipped,
+        duplicate_count=dup_count,
+    )
+
+
+def _persist_rows(
+    db: Session,
+    user: User,
+    account: Account,
+    rows: list[StatementPreviewRow] | list,
+    source_tag: str,
+    skip_duplicates: bool = True,
+) -> tuple[list[Transaction], int]:
+    existing_hashes = {
+        h
+        for h in db.scalars(
+            select(Transaction.dedup_hash).where(
+                Transaction.user_id == user.id,
+                Transaction.account_id == account.id,
+                Transaction.dedup_hash.is_not(None),
+            )
+        ).all()
+        if h
+    }
+
+    created: list[Transaction] = []
+    dup_skipped = 0
+    balance_delta = 0.0
+
+    for item in rows:
+        dedup_hash = item.dedup_hash or compute_dedup_hash(
+            account_id=account.id,
+            tx_date=item.tx_date,
+            amount=item.amount,
+            description=item.description,
+            reference_id=item.reference_id,
+        )
+        if skip_duplicates and dedup_hash in existing_hashes:
+            dup_skipped += 1
+            continue
+        existing_hashes.add(dedup_hash)
+
+        category = getattr(item, "category", None) or getattr(item, "predicted_category")
+        tx_type = getattr(item, "tx_type", None) or _infer_tx_type(item.amount, category)
+        is_recurring = getattr(item, "is_recurring", False) or (
+            category in ("Housing", "Subscriptions", "Utilities", "Mobile & Bills", "SIP & Savings")
         )
 
-    return parsed_rows, skipped
+        tx = Transaction(
+            user_id=user.id,
+            account_id=account.id,
+            tx_date=item.tx_date,
+            merchant=item.merchant[:140],
+            description=item.description[:255],
+            amount=round(item.amount, 2),
+            category=category[:64],
+            tx_type=tx_type,
+            payment_method=item.payment_method[:32],
+            is_recurring=is_recurring,
+            reference_id=item.reference_id[:80] if item.reference_id else None,
+            dedup_hash=dedup_hash,
+            source=source_tag,
+        )
+        db.add(tx)
+        created.append(tx)
+        balance_delta += item.amount
+
+    if created:
+        account.balance = round(account.balance + balance_delta, 2)
+        db.commit()
+        for tx in created:
+            db.refresh(tx)
+
+    return created, dup_skipped
+
+
+def confirm_statement_import(
+    db: Session,
+    user: User,
+    account: Account,
+    payload: StatementConfirmRequest,
+    source_tag: str = "statement",
+) -> CSVImportResponse:
+    """Persist user-reviewed statement rows with duplicate protection."""
+    created, dup_count = _persist_rows(
+        db=db,
+        user=user,
+        account=account,
+        rows=payload.rows,
+        source_tag=source_tag,
+        skip_duplicates=payload.skip_duplicates,
+    )
+    return _build_import_response(account, created, skipped=0, duplicate_count=dup_count)
 
 
 def preview_csv_transactions(db: Session, user: User, csv_text: str) -> CSVPreviewResponse:
-    """Parse CSV and attach ML category predictions + confidence without committing."""
+    """Legacy CSV preview wrapper for backward compatibility."""
+    _, parsed_rows, skipped = parse_csv_statement(csv_text)
     history = list(db.scalars(select(Transaction).where(Transaction.user_id == user.id)).all())
-    parsed_rows, skipped = _parse_csv_rows(csv_text, history)
+    classified = _classify_parsed_rows(parsed_rows, history, account_id=0, existing_hashes=set())
     preview = [
         CSVPreviewRow(
-            tx_date=tx_date,
-            merchant=merchant,
-            description=desc,
-            amount=amt,
-            payment_method=rail,
-            predicted_category=cat,
-            confidence=conf,
-            prediction_method=method,
+            tx_date=r.tx_date,
+            merchant=r.merchant,
+            description=r.description,
+            amount=r.amount,
+            payment_method=r.payment_method,
+            predicted_category=r.predicted_category,
+            confidence=r.confidence,
+            prediction_method=r.prediction_method,
         )
-        for tx_date, merchant, desc, amt, rail, cat, conf, method in parsed_rows
+        for r in classified
     ]
     return CSVPreviewResponse(rows=preview, skipped_count=skipped)
 
@@ -160,40 +247,28 @@ def import_csv_transactions(
     account: Account,
     csv_text: str,
 ) -> CSVImportResponse:
-    """Parse CSV text, classify via TF-IDF + LogReg ML pipeline, and persist for user."""
+    """Legacy CSV import wrapper with Phase 1 deduplication."""
+    _, parsed_rows, skipped = parse_csv_statement(csv_text)
     history = list(db.scalars(select(Transaction).where(Transaction.user_id == user.id)).all())
-    parsed_rows, skipped = _parse_csv_rows(csv_text, history)
+    classified = _classify_parsed_rows(parsed_rows, history, account_id=account.id, existing_hashes=set())
+    created, dup_count = _persist_rows(
+        db=db,
+        user=user,
+        account=account,
+        rows=classified,
+        source_tag="csv",
+        skip_duplicates=True,
+    )
+    return _build_import_response(account, created, skipped=skipped, duplicate_count=dup_count)
 
-    created: list[Transaction] = []
-    category_counts: Counter[str] = Counter()
-    balance_delta = 0.0
 
-    for tx_date, merchant, desc, amt, rail, cat, _, _ in parsed_rows:
-        tx_type = "income" if amt > 0 else ("sip_goal" if cat == "SIP & Savings" else "expense")
-        tx = Transaction(
-            user_id=user.id,
-            account_id=account.id,
-            tx_date=tx_date,
-            merchant=merchant,
-            description=desc,
-            amount=amt,
-            category=cat,
-            tx_type=tx_type,
-            payment_method=rail,
-            is_recurring=cat in ("Housing", "Subscriptions", "Utilities", "Mobile & Bills", "SIP & Savings"),
-            source="csv",
-        )
-        db.add(tx)
-        created.append(tx)
-        category_counts[cat] += 1
-        balance_delta += amt
-
-    if created:
-        account.balance = round(account.balance + balance_delta, 2)
-        db.commit()
-        for tx in created:
-            db.refresh(tx)
-
+def _build_import_response(
+    account: Account,
+    created: list[Transaction],
+    skipped: int,
+    duplicate_count: int,
+) -> CSVImportResponse:
+    category_counts = Counter(tx.category for tx in created)
     sample = [
         TransactionRead(
             id=tx.id,
@@ -208,15 +283,26 @@ def import_csv_transactions(
             is_recurring=tx.is_recurring,
             split_status=tx.split_status,  # type: ignore[arg-type]
             split_counterparty=tx.split_counterparty,
+            transfer_group_id=tx.transfer_group_id,
+            reference_id=tx.reference_id,
             source=tx.source,
             account_name=account.name,
         )
         for tx in created[:8]
     ]
-
     return CSVImportResponse(
         imported_count=len(created),
         skipped_count=skipped,
+        duplicate_count=duplicate_count,
         categories_assigned=dict(category_counts),
         sample_transactions=sample,
     )
+
+
+__all__ = [
+    "StatementParseError",
+    "confirm_statement_import",
+    "import_csv_transactions",
+    "preview_csv_transactions",
+    "preview_statement_transactions",
+]

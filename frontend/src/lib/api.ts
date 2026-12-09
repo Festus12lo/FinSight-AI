@@ -15,6 +15,7 @@ import type {
   PersonaType,
   SavingsGoal,
   SipSimulateResponse,
+  StatementPreviewResponse,
   Transaction,
   TransactionPage,
   User,
@@ -300,6 +301,44 @@ export function importTransactionsCsv(
   return apiFetch<CSVImportResponse>("/transactions/import-csv", {
     method: "POST",
     body: form,
+  });
+}
+
+export function previewStatementImport(
+  accountId: number,
+  file: File,
+  pdfPassword?: string
+): Promise<StatementPreviewResponse> {
+  const form = new FormData();
+  form.append("account_id", String(accountId));
+  form.append("file", file);
+  if (pdfPassword) form.append("pdf_password", pdfPassword);
+  return apiFetch<StatementPreviewResponse>("/transactions/import/preview", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function confirmStatementImport(payload: {
+  account_id: number;
+  skip_duplicates: boolean;
+  rows: Array<{
+    tx_date: string;
+    merchant: string;
+    description: string;
+    amount: number;
+    category: string;
+    tx_type: "income" | "expense" | "sip_goal" | "transfer";
+    payment_method: string;
+    reference_id?: string | null;
+    dedup_hash?: string | null;
+    is_recurring?: boolean;
+  }>;
+}): Promise<CSVImportResponse> {
+  return apiFetch<CSVImportResponse>("/transactions/import/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
 }
 

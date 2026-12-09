@@ -90,6 +90,8 @@ class Transaction(Base):
     split_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
     split_counterparty: Mapped[str | None] = mapped_column(String(80), nullable=True)
     transfer_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    reference_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    dedup_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     source: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

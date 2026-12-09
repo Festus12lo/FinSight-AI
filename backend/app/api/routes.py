@@ -29,6 +29,8 @@ from app.schemas.finance import (
     SavingsGoalUpdate,
     SipSimulateRequest,
     SipSimulateResponse,
+    StatementConfirmRequest,
+    StatementPreviewResponse,
     TransactionCreate,
     TransactionPage,
     TransactionRead,
@@ -42,7 +44,14 @@ from app.services.analytics import (
     build_ml_insights_data,
     compute_category_breakdown,
 )
-from app.services.importer import import_csv_transactions, preview_csv_transactions
+from app.services.importer import (
+    StatementParseError,
+    confirm_statement_import,
+    import_csv_transactions,
+    preview_csv_transactions,
+    preview_statement_transactions,
+)
+from app.services.statement_parser import MAX_UPLOAD_BYTES
 from app.services.ml.categorizer import predict_category
 from app.services.ml.recommender import generate_budget_recommendations, simulate_sip_monte_carlo
 from app.services.reports import generate_csv_report, generate_pdf_report
@@ -66,6 +75,7 @@ def _to_tx_read(tx: Transaction, account_name: str | None = None) -> Transaction
         split_status=tx.split_status,  # type: ignore[arg-type]
         split_counterparty=tx.split_counterparty,
         transfer_group_id=tx.transfer_group_id,
+        reference_id=tx.reference_id,
         source=tx.source,
         account_name=account_name,
     )
@@ -365,7 +375,9 @@ async def preview_csv(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> CSVPreviewResponse:
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Statement file exceeds 10 MB limit.")
     try:
         csv_text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -386,13 +398,60 @@ async def import_csv(
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Statement file exceeds 10 MB limit.")
     try:
         csv_text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
         csv_text = raw_bytes.decode("latin-1")
 
     return import_csv_transactions(db=db, user=current_user, account=account, csv_text=csv_text)
+
+
+@router.post("/transactions/import/preview", response_model=StatementPreviewResponse)
+async def preview_statement(
+    account_id: int = Form(...),
+    file: UploadFile = File(...),
+    pdf_password: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> StatementPreviewResponse:
+    account = db.scalar(
+        select(Account).where(Account.id == account_id, Account.user_id == current_user.id)
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Statement file exceeds 10 MB limit.")
+
+    try:
+        return preview_statement_transactions(
+            db=db,
+            user=current_user,
+            account_id=account.id,
+            filename=file.filename or "statement.csv",
+            raw_bytes=raw_bytes,
+            pdf_password=pdf_password,
+        )
+    except StatementParseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/transactions/import/confirm", response_model=CSVImportResponse)
+def confirm_statement(
+    payload: StatementConfirmRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> CSVImportResponse:
+    account = db.scalar(
+        select(Account).where(Account.id == payload.account_id, Account.user_id == current_user.id)
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return confirm_statement_import(db=db, user=current_user, account=account, payload=payload)
 
 
 # --- ML Engine Endpoints (Modules 2, 4, 5, 6) ---

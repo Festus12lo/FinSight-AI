@@ -37,6 +37,7 @@ export interface Transaction {
   split_status?: "owed_to_me" | "i_owe" | "settled" | null;
   split_counterparty?: string | null;
   transfer_group_id?: string | null;
+  reference_id?: string | null;
   source: string;
   account_name?: string | null;
 }
@@ -74,8 +75,31 @@ export interface CSVPreviewResponse {
 export interface CSVImportResponse {
   imported_count: number;
   skipped_count: number;
+  duplicate_count?: number;
   categories_assigned: Record<string, number>;
   sample_transactions: Transaction[];
+}
+
+export interface StatementPreviewRow {
+  tx_date: string;
+  merchant: string;
+  description: string;
+  amount: number;
+  tx_type: "income" | "expense" | "sip_goal" | "transfer";
+  payment_method: string;
+  predicted_category: string;
+  confidence: number;
+  prediction_method: string;
+  reference_id?: string | null;
+  dedup_hash: string;
+  is_duplicate: boolean;
+}
+
+export interface StatementPreviewResponse {
+  detected_format: string;
+  rows: StatementPreviewRow[];
+  skipped_count: number;
+  duplicate_count: number;
 }
 
 export interface CashFlowPoint {
