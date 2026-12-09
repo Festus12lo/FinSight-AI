@@ -361,3 +361,93 @@ export interface AIChatResponse {
   suggested_questions: string[];
   grounded_metrics: Record<string, string | number>;
 }
+
+export type AssetClass =
+  | "equity_mf"
+  | "elss"
+  | "direct_equity"
+  | "ppf"
+  | "fd"
+  | "gold"
+  | "other";
+
+export interface InvestmentHolding {
+  id: number;
+  account_id: number;
+  name: string;
+  symbol_or_scheme: string;
+  asset_class: AssetClass;
+  units: number;
+  avg_buy_price: number;
+  current_price: number;
+  invested_amount: number;
+  current_value: number;
+  is_80c_eligible: boolean;
+  account_name?: string | null;
+  gain_amount: number;
+  gain_pct: number;
+}
+
+export interface SipPlan {
+  id: number;
+  account_id: number;
+  holding_id?: number | null;
+  fund_name: string;
+  monthly_amount: number;
+  sip_day: number;
+  annual_step_up_pct: number;
+  is_80c_eligible: boolean;
+  status: "active" | "paused";
+  account_name?: string | null;
+}
+
+export interface AssetAllocationItem {
+  asset_class: string;
+  invested_amount: number;
+  current_value: number;
+  share_pct: number;
+}
+
+export interface WealthSummary {
+  total_invested: number;
+  total_current_value: number;
+  unrealized_gain: number;
+  unrealized_gain_pct: number;
+  portfolio_xirr_pct: number | null;
+  monthly_sip_commitment: number;
+  holdings: InvestmentHolding[];
+  sips: SipPlan[];
+  asset_allocation: AssetAllocationItem[];
+}
+
+export interface TaxRegimeBreakdown {
+  regime: "new" | "old";
+  gross_income: number;
+  standard_deduction: number;
+  total_deductions: number;
+  taxable_income: number;
+  base_tax: number;
+  rebate_87a: number;
+  cess_4pct: number;
+  total_tax: number;
+  effective_rate_pct: number;
+}
+
+export interface TaxSummary {
+  financial_year: string;
+  annual_gross_income: number;
+  regime_preference: "auto" | "new" | "old";
+  auto_80c_elss_ppf: number;
+  manual_80c: number;
+  total_80c_claimed: number;
+  remaining_80c_headroom: number;
+  section_80ccd1b_nps: number;
+  section_80d_health: number;
+  hra_exemption: number;
+  home_loan_interest_24b: number;
+  new_regime: TaxRegimeBreakdown;
+  old_regime: TaxRegimeBreakdown;
+  recommended_regime: "new" | "old";
+  estimated_tax_savings: number;
+  recommendations: string[];
+}

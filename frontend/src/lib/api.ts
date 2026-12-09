@@ -11,16 +11,20 @@ import type {
   CSVImportResponse,
   CSVPreviewResponse,
   DashboardResponse,
+  InvestmentHolding,
   MLInsightsResponse,
   PersonaType,
   RecurringRule,
   RecurringSummary,
   SavingsGoal,
+  SipPlan,
   SipSimulateResponse,
   StatementPreviewResponse,
+  TaxSummary,
   Transaction,
   TransactionPage,
   User,
+  WealthSummary,
 } from "./types";
 
 const API_BASE =
@@ -495,4 +499,85 @@ export function detectRecurringRules(): Promise<RecurringSummary> {
 
 export function markRecurringPaid(ruleId: number): Promise<RecurringRule> {
   return apiFetch<RecurringRule>(`/recurring/${ruleId}/mark-paid`, { method: "POST" });
+}
+
+// --- Wealth, SIP Holdings & Tax Planner (Phase 3) ---
+
+export function fetchWealthSummary(): Promise<WealthSummary> {
+  return apiFetch<WealthSummary>("/wealth/summary");
+}
+
+export function createHolding(payload: {
+  account_id: number;
+  name: string;
+  symbol_or_scheme?: string;
+  asset_class: InvestmentHolding["asset_class"];
+  units?: number;
+  avg_buy_price?: number;
+  current_price?: number;
+  invested_amount: number;
+  current_value: number;
+  is_80c_eligible: boolean;
+}): Promise<InvestmentHolding> {
+  return apiFetch<InvestmentHolding>("/wealth/holdings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteHolding(holdingId: number): Promise<void> {
+  return apiFetch<void>(`/wealth/holdings/${holdingId}`, { method: "DELETE" });
+}
+
+export function createSipPlan(payload: {
+  account_id: number;
+  holding_id?: number | null;
+  fund_name: string;
+  monthly_amount: number;
+  sip_day: number;
+  annual_step_up_pct: number;
+  is_80c_eligible: boolean;
+}): Promise<SipPlan> {
+  return apiFetch<SipPlan>("/wealth/sips", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateSipPlan(
+  sipId: number,
+  payload: Partial<{ status: "active" | "paused"; monthly_amount: number }>
+): Promise<SipPlan> {
+  return apiFetch<SipPlan>(`/wealth/sips/${sipId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSipPlan(sipId: number): Promise<void> {
+  return apiFetch<void>(`/wealth/sips/${sipId}`, { method: "DELETE" });
+}
+
+export function fetchTaxSummary(financialYear = "2026-27"): Promise<TaxSummary> {
+  return apiFetch<TaxSummary>(`/tax/summary?financial_year=${encodeURIComponent(financialYear)}`);
+}
+
+export function saveTaxSummary(payload: {
+  financial_year: string;
+  annual_gross_income: number;
+  regime_preference: "auto" | "new" | "old";
+  hra_exemption: number;
+  section_80c_manual: number;
+  section_80ccd1b_nps: number;
+  section_80d_health: number;
+  home_loan_interest_24b: number;
+}): Promise<TaxSummary> {
+  return apiFetch<TaxSummary>("/tax/summary", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }

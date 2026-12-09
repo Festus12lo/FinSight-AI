@@ -559,3 +559,141 @@ class RecurringSummaryResponse(BaseModel):
     monthly_committed_total: float
     emi_monthly_total: float
     subscription_monthly_total: float
+
+
+# --- Wealth, SIP Holdings & Indian Tax Planner (Phase 3) ---
+
+
+AssetClass = Literal["equity_mf", "elss", "direct_equity", "ppf", "fd", "gold", "other"]
+
+
+class InvestmentHoldingBase(BaseModel):
+    account_id: int
+    name: str = Field(..., min_length=1, max_length=140)
+    symbol_or_scheme: str = Field(default="", max_length=64)
+    asset_class: AssetClass = "equity_mf"
+    units: float = Field(default=0.0, ge=0)
+    avg_buy_price: float = Field(default=0.0, ge=0)
+    current_price: float = Field(default=0.0, ge=0)
+    invested_amount: float = Field(..., ge=0)
+    current_value: float = Field(..., ge=0)
+    is_80c_eligible: bool = False
+
+
+class InvestmentHoldingCreate(InvestmentHoldingBase):
+    pass
+
+
+class InvestmentHoldingUpdate(BaseModel):
+    account_id: int | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=140)
+    symbol_or_scheme: str | None = Field(default=None, max_length=64)
+    asset_class: AssetClass | None = None
+    units: float | None = Field(default=None, ge=0)
+    avg_buy_price: float | None = Field(default=None, ge=0)
+    current_price: float | None = Field(default=None, ge=0)
+    invested_amount: float | None = Field(default=None, ge=0)
+    current_value: float | None = Field(default=None, ge=0)
+    is_80c_eligible: bool | None = None
+
+
+class InvestmentHoldingRead(InvestmentHoldingBase):
+    id: int
+    account_name: str | None = None
+    gain_amount: float = 0.0
+    gain_pct: float = 0.0
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SipPlanBase(BaseModel):
+    account_id: int
+    holding_id: int | None = None
+    fund_name: str = Field(..., min_length=1, max_length=140)
+    monthly_amount: float = Field(..., gt=0)
+    sip_day: int = Field(default=5, ge=1, le=28)
+    annual_step_up_pct: float = Field(default=10.0, ge=0, le=50)
+    is_80c_eligible: bool = False
+    status: Literal["active", "paused"] = "active"
+
+
+class SipPlanCreate(SipPlanBase):
+    pass
+
+
+class SipPlanUpdate(BaseModel):
+    account_id: int | None = None
+    holding_id: int | None = None
+    fund_name: str | None = Field(default=None, min_length=1, max_length=140)
+    monthly_amount: float | None = Field(default=None, gt=0)
+    sip_day: int | None = Field(default=None, ge=1, le=28)
+    annual_step_up_pct: float | None = Field(default=None, ge=0, le=50)
+    is_80c_eligible: bool | None = None
+    status: Literal["active", "paused"] | None = None
+
+
+class SipPlanRead(SipPlanBase):
+    id: int
+    account_name: str | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssetAllocationItem(BaseModel):
+    asset_class: str
+    invested_amount: float
+    current_value: float
+    share_pct: float
+
+
+class WealthSummaryResponse(BaseModel):
+    total_invested: float
+    total_current_value: float
+    unrealized_gain: float
+    unrealized_gain_pct: float
+    portfolio_xirr_pct: float | None = None
+    monthly_sip_commitment: float
+    holdings: list[InvestmentHoldingRead]
+    sips: list[SipPlanRead]
+    asset_allocation: list[AssetAllocationItem]
+
+
+class TaxProfileUpdate(BaseModel):
+    financial_year: str = Field(default="2026-27", max_length=16)
+    annual_gross_income: float = Field(..., ge=0)
+    regime_preference: Literal["auto", "new", "old"] = "auto"
+    hra_exemption: float = Field(default=0.0, ge=0)
+    section_80c_manual: float = Field(default=0.0, ge=0)
+    section_80ccd1b_nps: float = Field(default=0.0, ge=0)
+    section_80d_health: float = Field(default=0.0, ge=0)
+    home_loan_interest_24b: float = Field(default=0.0, ge=0)
+
+
+class TaxRegimeBreakdown(BaseModel):
+    regime: Literal["new", "old"]
+    gross_income: float
+    standard_deduction: float
+    total_deductions: float
+    taxable_income: float
+    base_tax: float
+    rebate_87a: float
+    cess_4pct: float
+    total_tax: float
+    effective_rate_pct: float
+
+
+class TaxSummaryResponse(BaseModel):
+    financial_year: str
+    annual_gross_income: float
+    regime_preference: Literal["auto", "new", "old"]
+    auto_80c_elss_ppf: float
+    manual_80c: float
+    total_80c_claimed: float
+    remaining_80c_headroom: float
+    section_80ccd1b_nps: float
+    section_80d_health: float
+    hra_exemption: float
+    home_loan_interest_24b: float
+    new_regime: TaxRegimeBreakdown
+    old_regime: TaxRegimeBreakdown
+    recommended_regime: Literal["new", "old"]
+    estimated_tax_savings: float
+    recommendations: list[str]

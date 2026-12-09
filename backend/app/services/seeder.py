@@ -10,10 +10,13 @@ from app.models.finance import (
     Alert,
     BudgetGoal,
     Category,
+    InvestmentHolding,
     NetWorthSnapshot,
     Prediction,
     RecurringRule,
     SavingsGoal,
+    SipPlan,
+    TaxProfile,
     Transaction,
     User,
 )
@@ -76,6 +79,9 @@ def ensure_categories(db: Session) -> None:
 def _clear_user_data(db: Session, user_id: int) -> None:
     db.execute(delete(Alert).where(Alert.user_id == user_id))
     db.execute(delete(Prediction).where(Prediction.user_id == user_id))
+    db.execute(delete(SipPlan).where(SipPlan.user_id == user_id))
+    db.execute(delete(InvestmentHolding).where(InvestmentHolding.user_id == user_id))
+    db.execute(delete(TaxProfile).where(TaxProfile.user_id == user_id))
     db.execute(delete(RecurringRule).where(RecurringRule.user_id == user_id))
     db.execute(delete(Transaction).where(Transaction.user_id == user_id))
     db.execute(delete(NetWorthSnapshot).where(NetWorthSnapshot.user_id == user_id))
@@ -296,6 +302,36 @@ def _seed_student_profile(db: Session, user: User, allowance: float) -> None:
     db.add_all(txs)
     db.commit()
     detect_and_sync_recurring_rules(db, user, anchor=today)
+
+    jar_holding = InvestmentHolding(
+        user_id=user.id,
+        account_id=jar.id,
+        name="FinSight Student Micro-Vault (Liquid)",
+        symbol_or_scheme="LIQUIDJAR",
+        asset_class="fd",
+        units=round(62.0 * scale, 2),
+        avg_buy_price=9.5,
+        current_price=10.0,
+        invested_amount=round(589.0 * scale, 2),
+        current_value=round(620.0 * scale, 2),
+        is_80c_eligible=False,
+    )
+    db.add(jar_holding)
+    db.flush()
+    db.add(
+        SipPlan(
+            user_id=user.id,
+            account_id=jar.id,
+            holding_id=jar_holding.id,
+            fund_name="PiggyVault Micro-Goal Auto-Save",
+            monthly_amount=round(100.0 * scale, 0),
+            sip_day=3,
+            annual_step_up_pct=5.0,
+            is_80c_eligible=False,
+            status="active",
+        )
+    )
+    db.commit()
 
 
 def _seed_salaried_profile(db: Session, user: User) -> None:
@@ -539,6 +575,113 @@ def _seed_salaried_profile(db: Session, user: User) -> None:
     db.add_all(txs)
     db.commit()
     detect_and_sync_recurring_rules(db, user, anchor=today)
+
+    h1 = InvestmentHolding(
+        user_id=user.id,
+        account_id=brokerage.id,
+        name="UTI Nifty 50 Index Fund Direct Growth",
+        symbol_or_scheme="UTINIFTY50",
+        asset_class="equity_mf",
+        units=4650.0,
+        avg_buy_price=142.0,
+        current_price=171.0,
+        invested_amount=660300.0,
+        current_value=795150.0,
+        is_80c_eligible=False,
+    )
+    h2 = InvestmentHolding(
+        user_id=user.id,
+        account_id=brokerage.id,
+        name="Parag Parikh Flexi Cap Direct Growth",
+        symbol_or_scheme="PPFASFC",
+        asset_class="equity_mf",
+        units=5120.0,
+        avg_buy_price=78.0,
+        current_price=95.67,
+        invested_amount=399360.0,
+        current_value=489850.0,
+        is_80c_eligible=False,
+    )
+    h3 = InvestmentHolding(
+        user_id=user.id,
+        account_id=tax_vault.id,
+        name="Mirae Asset ELSS Tax Saver Direct",
+        symbol_or_scheme="MIRAEELSS",
+        asset_class="elss",
+        units=4100.0,
+        avg_buy_price=42.0,
+        current_price=50.0,
+        invested_amount=172200.0,
+        current_value=205000.0,
+        is_80c_eligible=True,
+    )
+    h4 = InvestmentHolding(
+        user_id=user.id,
+        account_id=tax_vault.id,
+        name="Public Provident Fund (SBI PPF)",
+        symbol_or_scheme="PPF-SBI",
+        asset_class="ppf",
+        units=1.0,
+        avg_buy_price=125000.0,
+        current_price=140000.0,
+        invested_amount=125000.0,
+        current_value=140000.0,
+        is_80c_eligible=True,
+    )
+    db.add_all([h1, h2, h3, h4])
+    db.flush()
+
+    db.add_all(
+        [
+            SipPlan(
+                user_id=user.id,
+                account_id=brokerage.id,
+                holding_id=h1.id,
+                fund_name="Nifty 50 Index SIP",
+                monthly_amount=20000.0,
+                sip_day=5,
+                annual_step_up_pct=10.0,
+                is_80c_eligible=False,
+                status="active",
+            ),
+            SipPlan(
+                user_id=user.id,
+                account_id=brokerage.id,
+                holding_id=h2.id,
+                fund_name="Parag Parikh Flexi Cap SIP",
+                monthly_amount=12000.0,
+                sip_day=7,
+                annual_step_up_pct=10.0,
+                is_80c_eligible=False,
+                status="active",
+            ),
+            SipPlan(
+                user_id=user.id,
+                account_id=tax_vault.id,
+                holding_id=h3.id,
+                fund_name="ELSS 80C Tax Saver SIP",
+                monthly_amount=8000.0,
+                sip_day=10,
+                annual_step_up_pct=5.0,
+                is_80c_eligible=True,
+                status="active",
+            ),
+        ]
+    )
+    db.add(
+        TaxProfile(
+            user_id=user.id,
+            financial_year="2026-27",
+            annual_gross_income=1980000.0,
+            regime_preference="auto",
+            hra_exemption=216000.0,
+            section_80c_manual=54000.0,
+            section_80ccd1b_nps=50000.0,
+            section_80d_health=25000.0,
+            home_loan_interest_24b=0.0,
+        )
+    )
+    db.commit()
 
 
 def seed_user_portfolio(db: Session, user: User, profile: str, force: bool = False) -> None:

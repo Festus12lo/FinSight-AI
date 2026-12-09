@@ -41,7 +41,8 @@ export function AppShell({
   const navItems = [
     { href: "/", label: "Overview" },
     { href: "/predictions", label: isStudentMode ? "Burn & ML" : "Predictions & ML" },
-    { href: "/budgets", label: isStudentMode ? "Budgets & Jars" : "Budgets & Wealth" },
+    { href: "/budgets", label: isStudentMode ? "Budgets & Jars" : "Budgets & Bills" },
+    { href: "/wealth", label: "Wealth & Tax" },
     { href: "/ledger", label: "Ledger & UPI" },
   ];
 

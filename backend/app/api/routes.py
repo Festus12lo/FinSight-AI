@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import uuid4
 from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
@@ -6,7 +7,17 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.finance import Account, Alert, BudgetGoal, RecurringRule, SavingsGoal, Transaction, User
+from app.models.finance import (
+    Account,
+    Alert,
+    BudgetGoal,
+    InvestmentHolding,
+    RecurringRule,
+    SavingsGoal,
+    SipPlan,
+    Transaction,
+    User,
+)
 from app.schemas.finance import (
     AccountCreate,
     AccountRead,
@@ -23,6 +34,9 @@ from app.schemas.finance import (
     CSVImportResponse,
     CSVPreviewResponse,
     DashboardResponse,
+    InvestmentHoldingCreate,
+    InvestmentHoldingRead,
+    InvestmentHoldingUpdate,
     MLInsightsResponse,
     RecurringRuleCreate,
     RecurringRuleRead,
@@ -31,16 +45,22 @@ from app.schemas.finance import (
     SavingsGoalCreate,
     SavingsGoalRead,
     SavingsGoalUpdate,
+    SipPlanCreate,
+    SipPlanRead,
+    SipPlanUpdate,
     SipSimulateRequest,
     SipSimulateResponse,
     StatementConfirmRequest,
     StatementPreviewResponse,
+    TaxProfileUpdate,
+    TaxSummaryResponse,
     TransactionCreate,
     TransactionPage,
     TransactionRead,
     TransactionUpdate,
     TransferCreate,
     TransferResponse,
+    WealthSummaryResponse,
 )
 from app.services.ai import resolve_ai_provider
 from app.services.analytics import (
@@ -66,6 +86,8 @@ from app.services.recurring import (
 )
 from app.services.reports import generate_csv_report, generate_pdf_report
 from app.services.seeder import DEMO_USERS, seed_user_portfolio
+from app.services.tax import build_tax_summary, upsert_tax_profile
+from app.services.wealth import build_wealth_summary, to_holding_read, to_sip_read
 
 router = APIRouter()
 
@@ -815,6 +837,171 @@ def mark_recurring_rule_paid(
     return to_recurring_read(updated_rule, acc.name if acc else None)
 
 
+# --- Wealth, SIP Holdings & Indian Tax Planner (Phase 3) ---
+
+
+@router.get("/wealth/summary", response_model=WealthSummaryResponse)
+def get_wealth_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> WealthSummaryResponse:
+    return build_wealth_summary(db=db, user=current_user)
+
+
+@router.post("/wealth/holdings", response_model=InvestmentHoldingRead, status_code=201)
+def create_holding(
+    payload: InvestmentHoldingCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> InvestmentHoldingRead:
+    account = db.scalar(
+        select(Account).where(Account.id == payload.account_id, Account.user_id == current_user.id)
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    holding = InvestmentHolding(**payload.model_dump(), user_id=current_user.id)
+    db.add(holding)
+    db.commit()
+    db.refresh(holding)
+    return to_holding_read(holding, account.name)
+
+
+@router.patch("/wealth/holdings/{holding_id}", response_model=InvestmentHoldingRead)
+def update_holding(
+    holding_id: int,
+    payload: InvestmentHoldingUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> InvestmentHoldingRead:
+    holding = db.scalar(
+        select(InvestmentHolding).where(
+            InvestmentHolding.id == holding_id, InvestmentHolding.user_id == current_user.id
+        )
+    )
+    if not holding:
+        raise HTTPException(status_code=404, detail="Holding not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "account_id" in updates:
+        acc = db.scalar(
+            select(Account).where(Account.id == updates["account_id"], Account.user_id == current_user.id)
+        )
+        if not acc:
+            raise HTTPException(status_code=404, detail="Account not found")
+    for field, val in updates.items():
+        setattr(holding, field, val)
+    holding.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(holding)
+    acc = db.get(Account, holding.account_id)
+    return to_holding_read(holding, acc.name if acc else None)
+
+
+@router.delete("/wealth/holdings/{holding_id}", status_code=204)
+def delete_holding(
+    holding_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    holding = db.scalar(
+        select(InvestmentHolding).where(
+            InvestmentHolding.id == holding_id, InvestmentHolding.user_id == current_user.id
+        )
+    )
+    if not holding:
+        raise HTTPException(status_code=404, detail="Holding not found")
+    db.delete(holding)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/wealth/sips", response_model=SipPlanRead, status_code=201)
+def create_sip_plan(
+    payload: SipPlanCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> SipPlanRead:
+    account = db.scalar(
+        select(Account).where(Account.id == payload.account_id, Account.user_id == current_user.id)
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if payload.holding_id is not None:
+        h = db.scalar(
+            select(InvestmentHolding).where(
+                InvestmentHolding.id == payload.holding_id,
+                InvestmentHolding.user_id == current_user.id,
+            )
+        )
+        if not h:
+            raise HTTPException(status_code=404, detail="Linked holding not found")
+    sip = SipPlan(**payload.model_dump(), user_id=current_user.id)
+    db.add(sip)
+    db.commit()
+    db.refresh(sip)
+    return to_sip_read(sip, account.name)
+
+
+@router.patch("/wealth/sips/{sip_id}", response_model=SipPlanRead)
+def update_sip_plan(
+    sip_id: int,
+    payload: SipPlanUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> SipPlanRead:
+    sip = db.scalar(
+        select(SipPlan).where(SipPlan.id == sip_id, SipPlan.user_id == current_user.id)
+    )
+    if not sip:
+        raise HTTPException(status_code=404, detail="SIP plan not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "account_id" in updates:
+        acc = db.scalar(
+            select(Account).where(Account.id == updates["account_id"], Account.user_id == current_user.id)
+        )
+        if not acc:
+            raise HTTPException(status_code=404, detail="Account not found")
+    for field, val in updates.items():
+        setattr(sip, field, val)
+    db.commit()
+    db.refresh(sip)
+    acc = db.get(Account, sip.account_id)
+    return to_sip_read(sip, acc.name if acc else None)
+
+
+@router.delete("/wealth/sips/{sip_id}", status_code=204)
+def delete_sip_plan(
+    sip_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    sip = db.scalar(
+        select(SipPlan).where(SipPlan.id == sip_id, SipPlan.user_id == current_user.id)
+    )
+    if not sip:
+        raise HTTPException(status_code=404, detail="SIP plan not found")
+    db.delete(sip)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/tax/summary", response_model=TaxSummaryResponse)
+def get_tax_summary(
+    financial_year: str = Query(default="2026-27"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> TaxSummaryResponse:
+    return build_tax_summary(db=db, user=current_user, fy=financial_year)
+
+
+@router.put("/tax/summary", response_model=TaxSummaryResponse)
+def save_tax_profile(
+    payload: TaxProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> TaxSummaryResponse:
+    return upsert_tax_profile(db=db, user=current_user, payload=payload)
+
+
 # --- Financial Reports (Module 8) ---
 
 
@@ -852,8 +1039,10 @@ def get_ai_insights(
 ) -> AIInsightsResponse:
     dashboard = build_dashboard_data(db=db, user=current_user, months=12, forecast_months=4, account_id=account_id)
     ml = build_ml_insights_data(db=db, user=current_user, account_id=account_id)
+    wealth = build_wealth_summary(db=db, user=current_user)
+    tax = build_tax_summary(db=db, user=current_user)
     provider = resolve_ai_provider()
-    return provider.generate_insights(dashboard, ml)
+    return provider.generate_insights(dashboard, ml, wealth=wealth, tax=tax)
 
 
 @router.post("/ai/chat", response_model=AIChatResponse)
@@ -864,12 +1053,16 @@ def ai_chat(
 ) -> AIChatResponse:
     dashboard = build_dashboard_data(db=db, user=current_user, months=12, forecast_months=4)
     ml = build_ml_insights_data(db=db, user=current_user)
+    wealth = build_wealth_summary(db=db, user=current_user)
+    tax = build_tax_summary(db=db, user=current_user)
     provider = resolve_ai_provider()
     return provider.answer_question(
         question=payload.question,
         dashboard=dashboard,
         history=payload.history,
         ml_insights=ml,
+        wealth=wealth,
+        tax=tax,
     )
 
 

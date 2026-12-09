@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.models.finance import User
 from app.services.analytics import build_dashboard_data, build_ml_insights_data
+from app.services.tax import build_tax_summary
+from app.services.wealth import build_wealth_summary
 
 
 def _rs(val: float) -> str:
@@ -64,6 +66,8 @@ def generate_pdf_report(db: Session, user: User, months: int = 12) -> bytes:
     """Generate a formatted PDF financial intelligence report via fpdf2."""
     dash = build_dashboard_data(db, user, months=months)
     ml = build_ml_insights_data(db, user)
+    wealth = build_wealth_summary(db, user)
+    tax = build_tax_summary(db, user)
     kpis = dash.kpis
 
     pdf = FPDF()
@@ -143,5 +147,22 @@ def generate_pdf_report(db: Session, user: User, months: int = 12) -> bytes:
         for alert in open_alerts:
             pdf.set_x(pdf.l_margin)
             pdf.multi_cell(pdf.epw, 6, _pdf_safe(f"- [Score {alert.severity_score:.0f}] {alert.reason}"))
+        pdf.ln(4)
+
+    # Wealth & Tax Intelligence
+    if wealth.total_current_value > 0 or tax.annual_gross_income > 0:
+        pdf.set_font("Helvetica", "B", 13)
+        line("5. Investments, XIRR & Tax Regime Summary", h=8)
+        pdf.set_font("Helvetica", "", 10)
+        xirr_lbl = f"{wealth.portfolio_xirr_pct:.1f}%" if wealth.portfolio_xirr_pct is not None else "N/A"
+        line(
+            f"Portfolio Value: {_rs(wealth.total_current_value)} (Invested: {_rs(wealth.total_invested)}, XIRR: {xirr_lbl})"
+        )
+        line(f"Active Monthly SIPs: {_rs(wealth.monthly_sip_commitment)}")
+        line(
+            f"FY {tax.financial_year} Recommended Tax Regime: {tax.recommended_regime.upper()} "
+            f"(New: {_rs(tax.new_regime.total_tax)} vs Old: {_rs(tax.old_regime.total_tax)}, "
+            f"Saves {_rs(tax.estimated_tax_savings)})"
+        )
 
     return bytes(pdf.output())
