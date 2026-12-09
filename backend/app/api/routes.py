@@ -218,6 +218,11 @@ def delete_account(
     )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
+    total_accounts = db.scalar(
+        select(func.count(Account.id)).where(Account.user_id == current_user.id)
+    ) or 0
+    if total_accounts <= 1:
+        raise HTTPException(status_code=400, detail="Cannot delete your last remaining account.")
     db.delete(account)
     db.commit()
     return Response(status_code=204)
@@ -364,6 +369,17 @@ def update_transaction(
     old_account = db.get(Account, tx.account_id)
     updates = payload.model_dump(exclude_unset=True)
 
+    if tx.tx_type == "transfer" and any(k in updates for k in ("amount", "account_id", "tx_type")):
+        raise HTTPException(
+            status_code=400,
+            detail="Delete and re-create the transfer to change its amount or accounts.",
+        )
+    if tx.tx_type != "transfer" and updates.get("tx_type") == "transfer":
+        raise HTTPException(
+            status_code=400,
+            detail="Use POST /transfers to create an inter-account transfer.",
+        )
+
     new_account_id = updates.get("account_id", tx.account_id)
     new_amount = updates.get("amount", tx.amount)
 
@@ -402,10 +418,26 @@ def delete_transaction(
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction not found")
 
-    account = db.get(Account, tx.account_id)
-    if account:
-        account.balance = round(account.balance - tx.amount, 2)
-    db.delete(tx)
+    if tx.transfer_group_id:
+        legs = list(
+            db.scalars(
+                select(Transaction).where(
+                    Transaction.user_id == current_user.id,
+                    Transaction.transfer_group_id == tx.transfer_group_id,
+                )
+            ).all()
+        )
+        for leg in legs:
+            leg_acc = db.get(Account, leg.account_id)
+            if leg_acc:
+                leg_acc.balance = round(leg_acc.balance - leg.amount, 2)
+            db.delete(leg)
+    else:
+        account = db.get(Account, tx.account_id)
+        if account:
+            account.balance = round(account.balance - tx.amount, 2)
+        db.delete(tx)
+
     db.commit()
     return Response(status_code=204)
 
@@ -896,6 +928,15 @@ def update_holding(
         )
         if not acc:
             raise HTTPException(status_code=404, detail="Account not found")
+    if updates.get("holding_id") is not None:
+        h = db.scalar(
+            select(InvestmentHolding).where(
+                InvestmentHolding.id == updates["holding_id"],
+                InvestmentHolding.user_id == current_user.id,
+            )
+        )
+        if not h:
+            raise HTTPException(status_code=404, detail="Linked holding not found")
     for field, val in updates.items():
         setattr(holding, field, val)
     holding.updated_at = datetime.now(timezone.utc)
@@ -969,6 +1010,15 @@ def update_sip_plan(
         )
         if not acc:
             raise HTTPException(status_code=404, detail="Account not found")
+    if updates.get("holding_id") is not None:
+        h = db.scalar(
+            select(InvestmentHolding).where(
+                InvestmentHolding.id == updates["holding_id"],
+                InvestmentHolding.user_id == current_user.id,
+            )
+        )
+        if not h:
+            raise HTTPException(status_code=404, detail="Linked holding not found")
     for field, val in updates.items():
         setattr(sip, field, val)
     db.commit()

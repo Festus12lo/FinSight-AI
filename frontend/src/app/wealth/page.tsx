@@ -72,6 +72,7 @@ export default function WealthPage() {
   const [health80d, setHealth80d] = useState("0");
   const [homeLoan24b, setHomeLoan24b] = useState("0");
   const [savingTax, setSavingTax] = useState(false);
+  const [actionError, setActionError] = useState("");
 
   const loadAll = useCallback(async () => {
     if (!getToken()) {
@@ -123,49 +124,65 @@ export default function WealthPage() {
     const inv = Number(hInvested);
     const val = Number(hValue);
     if (!hName.trim() || Number.isNaN(inv) || Number.isNaN(val)) return;
-    await createHolding({
-      account_id: hAccountId,
-      name: hName.trim(),
-      asset_class: hClass,
-      invested_amount: inv,
-      current_value: val,
-      is_80c_eligible: h80c || hClass === "elss" || hClass === "ppf",
-    });
-    setHName("");
-    setHInvested("");
-    setHValue("");
-    setH80c(false);
-    setShowHoldingForm(false);
-    void loadAll();
+    setActionError("");
+    try {
+      await createHolding({
+        account_id: hAccountId,
+        name: hName.trim(),
+        asset_class: hClass,
+        invested_amount: inv,
+        current_value: val,
+        is_80c_eligible: h80c || hClass === "elss" || hClass === "ppf",
+      });
+      setHName("");
+      setHInvested("");
+      setHValue("");
+      setH80c(false);
+      setShowHoldingForm(false);
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to save holding.");
+    }
   }
 
   async function handleAddSip(e: React.FormEvent) {
     e.preventDefault();
     const amt = Number(sAmount);
     if (!sFund.trim() || Number.isNaN(amt) || amt <= 0) return;
-    await createSipPlan({
-      account_id: sAccountId,
-      fund_name: sFund.trim(),
-      monthly_amount: amt,
-      sip_day: Math.min(28, Math.max(1, Number(sDay) || 5)),
-      annual_step_up_pct: 10,
-      is_80c_eligible: s80c,
-    });
-    setSFund("");
-    setSAmount("");
-    setS80c(false);
-    setShowSipForm(false);
-    void loadAll();
+    setActionError("");
+    try {
+      await createSipPlan({
+        account_id: sAccountId,
+        fund_name: sFund.trim(),
+        monthly_amount: amt,
+        sip_day: Math.min(28, Math.max(1, Number(sDay) || 5)),
+        annual_step_up_pct: 10,
+        is_80c_eligible: s80c,
+      });
+      setSFund("");
+      setSAmount("");
+      setS80c(false);
+      setShowSipForm(false);
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to create SIP plan.");
+    }
   }
 
   async function handleToggleSip(sip: SipPlan) {
-    await updateSipPlan(sip.id, { status: sip.status === "active" ? "paused" : "active" });
-    void loadAll();
+    setActionError("");
+    try {
+      await updateSipPlan(sip.id, { status: sip.status === "active" ? "paused" : "active" });
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to update SIP.");
+    }
   }
 
   async function handleSaveTax(e: React.FormEvent) {
     e.preventDefault();
     setSavingTax(true);
+    setActionError("");
     try {
       const updated = await saveTaxSummary({
         financial_year: "2026-27",
@@ -178,6 +195,8 @@ export default function WealthPage() {
         home_loan_interest_24b: Number(homeLoan24b) || 0,
       });
       setTax(updated);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to save tax profile.");
     } finally {
       setSavingTax(false);
     }
@@ -210,6 +229,12 @@ export default function WealthPage() {
               </p>
             </div>
           </div>
+
+          {actionError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+              {actionError}
+            </div>
+          )}
 
           {/* Wealth KPI Row */}
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

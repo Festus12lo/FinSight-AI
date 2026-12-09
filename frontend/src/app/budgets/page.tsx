@@ -58,6 +58,7 @@ export default function BudgetsPage() {
   const [recurringModalOpen, setRecurringModalOpen] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<"account" | "transfer" | null>(null);
   const [detecting, setDetecting] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [editingBudget, setEditingBudget] = useState<{
     category: string;
     limit: number;
@@ -99,42 +100,70 @@ export default function BudgetsPage() {
   const isStudent = dashboard?.kpis.is_student_mode ?? true;
 
   async function handleDeposit(goal: SavingsGoal) {
-    const step = isStudent ? 100 : 2500;
-    await updateGoal(goal.id, {
-      current_amount: Math.min(goal.target_amount, goal.current_amount + step),
-    });
-    void loadAll();
+    setActionError("");
+    try {
+      const step = isStudent ? 100 : 2500;
+      await updateGoal(goal.id, {
+        current_amount: Math.min(goal.target_amount, goal.current_amount + step),
+      });
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to update goal.");
+    }
   }
 
   async function handleRemoveGoal(goalId: number) {
-    await deleteGoal(goalId);
-    void loadAll();
+    setActionError("");
+    try {
+      await deleteGoal(goalId);
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete goal.");
+    }
   }
 
   async function handleDetectRecurring() {
     setDetecting(true);
+    setActionError("");
     try {
       const updated = await detectRecurringRules();
       setRecurring(updated);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to detect recurring bills.");
     } finally {
       setDetecting(false);
     }
   }
 
   async function handleToggleRuleStatus(rule: RecurringRule) {
-    const nextStatus = rule.status === "active" ? "paused" : "active";
-    await updateRecurringRule(rule.id, { status: nextStatus });
-    void loadAll();
+    setActionError("");
+    try {
+      const nextStatus = rule.status === "active" ? "paused" : "active";
+      await updateRecurringRule(rule.id, { status: nextStatus });
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to update rule status.");
+    }
   }
 
   async function handleMarkPaid(ruleId: number) {
-    await markRecurringPaid(ruleId);
-    void loadAll();
+    setActionError("");
+    try {
+      await markRecurringPaid(ruleId);
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to mark bill paid.");
+    }
   }
 
   async function handleDeleteRule(ruleId: number) {
-    await deleteRecurringRule(ruleId);
-    void loadAll();
+    setActionError("");
+    try {
+      await deleteRecurringRule(ruleId);
+      void loadAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete recurring rule.");
+    }
   }
 
   return (
@@ -181,6 +210,12 @@ export default function BudgetsPage() {
               </button>
             </div>
           </div>
+
+          {actionError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+              {actionError}
+            </div>
+          )}
 
           {/* Budgets + Savings Goals Split */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

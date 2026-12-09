@@ -38,6 +38,7 @@ export function AppShell({
   const [profPersona, setProfPersona] = useState<PersonaType>(user?.persona_type ?? "student_1000");
   const [profIncome, setProfIncome] = useState(String(user?.monthly_income_target ?? 1000));
   const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState("");
 
   useEffect(() => {
     if (!getToken() && pathname !== "/login") {
@@ -59,6 +60,7 @@ export function AppShell({
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setSavingProfile(true);
+    setProfileError("");
     try {
       const updated = await updateMyProfile({
         name: profName.trim(),
@@ -69,6 +71,8 @@ export function AppShell({
       if (tok) setAuthSession(tok, updated);
       setProfileOpen(false);
       if (onPersonaChanged) onPersonaChanged();
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : "Failed to update profile.");
     } finally {
       setSavingProfile(false);
     }
@@ -305,6 +309,7 @@ export function AppShell({
                 placeholder="Monthly Income / Allowance Target (₹)"
                 className="w-full rounded-lg border border-white/[0.1] bg-surface-container-lowest px-3 py-2 font-mono text-on-surface"
               />
+              {profileError && <p className="text-rose-400">{profileError}</p>}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

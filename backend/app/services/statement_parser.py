@@ -43,7 +43,11 @@ NOISE_LINE_RE = re.compile(
 )
 UPI_SLASH_RE = re.compile(r"UPI[/-](?:CR|DR)?[/-]?([A-Za-z0-9._\s&-]{2,40})[/-]([0-9]{8,18})?", re.IGNORECASE)
 UTR_RE = re.compile(r"(?:UTR|REF(?:\s*NO)?|TXN\s*ID|IMPS|NEFT|UPI)[:/\s#-]*([A-Z0-9]{8,22})", re.IGNORECASE)
-AMOUNT_TOKEN_RE = re.compile(r"(?:₹|Rs\.?|INR)?\s*[-+]?\d[\d,]*\.\d{1,2}|(?:₹|Rs\.?|INR)\s*[-+]?\d[\d,]*")
+AMOUNT_TOKEN_RE = re.compile(
+    r"(?:₹|Rs\.?|INR)?\s*\(\s*\d[\d,]*(?:\.\d{1,2})?\s*\)|"
+    r"(?:₹|Rs\.?|INR)?\s*[-+]?\d[\d,]*\.\d{1,2}|"
+    r"(?:₹|Rs\.?|INR)\s*[-+]?\d[\d,]*"
+)
 
 
 @dataclass
@@ -155,8 +159,12 @@ def compute_dedup_hash(
 def detect_statement_format(text_sample: str, is_pdf: bool) -> str:
     lower = text_sample.lower()
     for label, markers in BANK_SIGNATURES:
-        if any(m in lower for m in markers):
-            return f"{label} ({'PDF' if is_pdf else 'CSV'})"
+        for m in markers:
+            if len(m) <= 4:
+                if re.search(rf"\b{re.escape(m)}\b", lower):
+                    return f"{label} ({'PDF' if is_pdf else 'CSV'})"
+            elif m in lower:
+                return f"{label} ({'PDF' if is_pdf else 'CSV'})"
     return "Generic PDF" if is_pdf else "Generic CSV"
 
 

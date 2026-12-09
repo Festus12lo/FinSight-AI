@@ -130,19 +130,28 @@ def build_wealth_summary(db: Session, user: User, anchor: date | None = None) ->
         for cls, val in sorted(by_class_val.items(), key=lambda x: x[1], reverse=True)
     ]
 
-    # XIRR from dated sip_goal transactions + terminal portfolio value
-    sip_txs = list(
-        db.scalars(
-            select(Transaction)
-            .where(Transaction.user_id == user.id, Transaction.tx_type == "sip_goal")
-            .order_by(Transaction.tx_date.asc())
-        ).all()
+    # XIRR from dated sip_goal transactions in holding accounts + terminal portfolio value
+    holding_account_ids = {h.account_id for h in holdings}
+    sip_txs = (
+        list(
+            db.scalars(
+                select(Transaction)
+                .where(
+                    Transaction.user_id == user.id,
+                    Transaction.tx_type == "sip_goal",
+                    Transaction.account_id.in_(holding_account_ids),
+                )
+                .order_by(Transaction.tx_date.asc())
+            ).all()
+        )
+        if holding_account_ids
+        else []
     )
     xirr_pct: float | None = None
-    if sip_txs and total_current > 0:
+    tx_sum = sum(abs(tx.amount) for tx in sip_txs)
+    if sip_txs and total_current > 0 and tx_sum <= total_invested * 1.15:
         cashflows = [(tx.tx_date, -abs(tx.amount)) for tx in sip_txs]
-        tx_sum = sum(abs(tx.amount) for tx in sip_txs)
-        # If holdings include prior principal beyond the 12-month SIP window, anchor prior corpus at first tx date
+        # If holdings include prior principal beyond the tracked SIP window, anchor prior corpus at first tx date
         prior_principal = max(0.0, total_invested - tx_sum)
         if prior_principal > 0:
             cashflows.insert(0, (sip_txs[0].tx_date, -prior_principal))

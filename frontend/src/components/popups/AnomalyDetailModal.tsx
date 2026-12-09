@@ -18,16 +18,20 @@ export function AnomalyDetailModal({
   onUpdated,
 }: AnomalyDetailModalProps) {
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   if (!alert) return null;
 
   async function handleAction(status: "legitimate" | "dismissed" | "open") {
     if (!alert) return;
     setBusy(true);
+    setError("");
     try {
       await updateAlertStatus(alert.id, status);
       onUpdated();
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update alert.");
     } finally {
       setBusy(false);
     }
@@ -81,6 +85,8 @@ export function AnomalyDetailModal({
             Note: An unusual transaction is flagged statistically compared to your personal median
             and does not automatically imply fraud.
           </p>
+
+          {error && <p className="text-xs text-rose-400">{error}</p>}
 
           <div className="flex flex-wrap justify-end gap-2 pt-1">
             <button

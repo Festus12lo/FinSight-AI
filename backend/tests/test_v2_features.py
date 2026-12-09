@@ -351,3 +351,78 @@ def test_phase4_multiline_pdf_running_balance_and_auth_hardening():
         assert False, "Expected RuntimeError for default prod JWT secret"
     except RuntimeError:
         pass
+
+
+def test_static_audit_fixes_transfer_sync_idor_and_student_xirr():
+    client = _setup_client()
+
+    # User A
+    reg_a = client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Audit User A",
+            "email": "audita@example.in",
+            "password": "password123",
+            "persona_type": "salaried",
+            "monthly_income_target": 50000.0,
+        },
+    ).json()
+    h_a = _auth_header(reg_a["access_token"])
+    acc_a1 = client.get("/api/v1/accounts", headers=h_a).json()[0]["id"]
+
+    # Cannot delete last remaining account
+    assert client.delete(f"/api/v1/accounts/{acc_a1}", headers=h_a).status_code == 400
+
+    # Add second account & transfer
+    acc_a2 = client.post(
+        "/api/v1/accounts",
+        headers=h_a,
+        json={"name": "Savings 2", "account_type": "savings", "institution": "SBI", "balance": 1000.0},
+    ).json()["id"]
+    tr = client.post(
+        "/api/v1/transfers",
+        headers=h_a,
+        json={"from_account_id": acc_a1, "to_account_id": acc_a2, "amount": 2000.0, "tx_date": "2026-12-08"},
+    ).json()
+    out_id = tr["outflow_transaction"]["id"]
+
+    # Patching transfer amount/accounts is blocked
+    assert client.patch(f"/api/v1/transactions/{out_id}", headers=h_a, json={"amount": -3000.0}).status_code == 400
+
+    # Deleting one leg atomically reverses and deletes both legs
+    assert client.delete(f"/api/v1/transactions/{out_id}", headers=h_a).status_code == 204
+    accs_after = client.get("/api/v1/accounts", headers=h_a).json()
+    assert accs_after[0]["balance"] == 50000.0
+    assert accs_after[1]["balance"] == 1000.0
+    assert client.get("/api/v1/transactions", headers=h_a).json()["total"] == 0
+
+    # IDOR check: User B cannot link User A's holding to User B's SIP
+    holding_a = client.post(
+        "/api/v1/wealth/holdings",
+        headers=h_a,
+        json={"account_id": acc_a1, "name": "A Holding", "asset_class": "equity_mf", "invested_amount": 10000, "current_value": 11000, "is_80c_eligible": False},
+    ).json()["id"]
+
+    reg_b = client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Audit User B",
+            "email": "auditb@example.in",
+            "password": "password123",
+            "persona_type": "salaried",
+            "monthly_income_target": 50000.0,
+        },
+    ).json()
+    h_b = _auth_header(reg_b["access_token"])
+    acc_b = client.get("/api/v1/accounts", headers=h_b).json()[0]["id"]
+    sip_b = client.post(
+        "/api/v1/wealth/sips",
+        headers=h_b,
+        json={"account_id": acc_b, "fund_name": "B SIP", "monthly_amount": 1000, "sip_day": 5, "annual_step_up_pct": 10, "is_80c_eligible": False},
+    ).json()["id"]
+    assert client.patch(f"/api/v1/wealth/sips/{sip_b}", headers=h_b, json={"holding_id": holding_a}).status_code == 404
+
+    # Student demo portfolio XIRR is positive (not skewed by 12-month jar transfers)
+    s_tok = client.post("/api/v1/auth/demo-login", json={"profile": "student_1000"}).json()["access_token"]
+    s_wealth = client.get("/api/v1/wealth/summary", headers=_auth_header(s_tok)).json()
+    assert s_wealth["portfolio_xirr_pct"] > 0

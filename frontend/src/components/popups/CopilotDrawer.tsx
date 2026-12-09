@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Bot, CheckCircle2, Info, Send, Sparkles, X } from "lucide-react";
 import { sendAIChat } from "@/lib/api";
 import type { AIChatMessage, AIInsightsResponse } from "@/lib/types";
@@ -48,6 +48,10 @@ export function CopilotDrawer({
   const [suggestions, setSuggestions] = useState<string[]>(
     isStudentMode ? DEFAULT_STUDENT_PROMPTS : DEFAULT_EARNER_PROMPTS
   );
+
+  useEffect(() => {
+    setSuggestions(isStudentMode ? DEFAULT_STUDENT_PROMPTS : DEFAULT_EARNER_PROMPTS);
+  }, [isStudentMode]);
 
   if (!open) return null;
 
