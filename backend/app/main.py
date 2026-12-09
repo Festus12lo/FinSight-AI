@@ -11,9 +11,12 @@ from app.services.seeder import ensure_demo_users
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    settings = get_settings()
+    settings.validate_production_security()
     Base.metadata.create_all(bind=engine)
-    with SessionLocal() as db:
-        ensure_demo_users(db)
+    if settings.enable_demo_mode:
+        with SessionLocal() as db:
+            ensure_demo_users(db)
     yield
 
 

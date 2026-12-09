@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -130,9 +130,18 @@ def _to_goal_read(g: SavingsGoal) -> SavingsGoalRead:
 
 
 @router.get("/health")
-def health_check() -> dict[str, str]:
+def health_check(db: Session = Depends(get_db)) -> dict[str, str]:
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Database connectivity failed") from exc
     provider = resolve_ai_provider()
-    return {"status": "ok", "ai_provider": provider.mode}
+    return {
+        "status": "ok",
+        "database": "connected",
+        "ai_provider": provider.mode,
+        "version": "2.0.0",
+    }
 
 
 @router.get("/dashboard", response_model=DashboardResponse)

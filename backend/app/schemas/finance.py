@@ -11,7 +11,7 @@ PersonaType = Literal["student_500", "student_1000", "salaried", "custom"]
 class UserRegister(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     email: EmailStr
-    password: str = Field(..., min_length=4, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
     persona_type: PersonaType = "student_1000"
     monthly_income_target: float = Field(default=1000.0, ge=0)
 

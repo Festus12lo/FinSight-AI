@@ -267,6 +267,32 @@ export default function WealthPage() {
             </div>
           </section>
 
+          {wealth.asset_allocation.length > 0 && (
+            <section className="rounded-2xl border border-white/[0.07] bg-surface-container-low/85 p-5">
+              <p className="mb-3 font-mono text-[10px] uppercase tracking-wider text-on-surface-variant">
+                Asset Allocation Breakdown
+              </p>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {wealth.asset_allocation.map((item) => (
+                  <div
+                    key={item.asset_class}
+                    className="rounded-xl border border-white/[0.06] bg-surface-container-lowest p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between font-mono text-[11px]">
+                      <span className="text-on-surface-variant">
+                        {ASSET_LABELS[item.asset_class as AssetClass] ?? item.asset_class}
+                      </span>
+                      <span className="text-primary">{item.share_pct.toFixed(1)}%</span>
+                    </div>
+                    <p className="mt-1 font-mono font-semibold text-on-surface">
+                      {formatCurrencyExact(item.current_value)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Holdings + SIPs */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Holdings */}

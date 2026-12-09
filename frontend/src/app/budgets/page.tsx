@@ -2,8 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, FileText, PauseCircle, PlayCircle, Plus, RefreshCw, Sparkles, Target, Trash2 } from "lucide-react";
+import { ArrowLeftRight, CalendarClock, CheckCircle2, FileText, PauseCircle, PlayCircle, Plus, RefreshCw, Sparkles, Target, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { AccountTransferModal } from "@/components/popups/AccountTransferModal";
 import {
   BudgetRecsModal,
   EditBudgetModal,
@@ -13,6 +14,7 @@ import { RecurringModal } from "@/components/popups/RecurringModal";
 import { ReportExportModal } from "@/components/popups/ReportExportModal";
 import { TransactionModal } from "@/components/popups/TransactionModal";
 import {
+  deleteAccount,
   deleteGoal,
   deleteRecurringRule,
   detectRecurringRules,
@@ -54,6 +56,7 @@ export default function BudgetsPage() {
   const [reportOpen, setReportOpen] = useState(false);
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<"account" | "transfer" | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [editingBudget, setEditingBudget] = useState<{
     category: string;
@@ -419,18 +422,53 @@ export default function BudgetsPage() {
 
           {/* Connected Accounts & Payment Rails */}
           <div className="rounded-2xl border border-white/[0.07] bg-surface-container-low/85 p-6">
-            <h2 className="mb-4 text-sm font-semibold text-on-surface">
-              Connected Accounts &amp; Payment Rails
-            </h2>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-on-surface">
+                Connected Accounts &amp; Payment Rails
+              </h2>
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAccountModalTab("transfer")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-surface-container-lowest px-3 py-1.5 text-on-surface hover:border-secondary/50"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 text-secondary" />
+                  Transfer Funds
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAccountModalTab("account")}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary-container px-3 py-1.5 font-semibold text-on-primary hover:bg-primary"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Account
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {dashboard.accounts.map((acc) => (
                 <div
                   key={acc.id}
                   className="rounded-xl border border-white/[0.06] bg-surface-container-lowest p-4"
                 >
-                  <p className="font-mono text-[10px] uppercase text-on-surface-variant">
-                    {acc.institution}
-                  </p>
+                  <div className="flex items-center justify-between">
+                    <p className="font-mono text-[10px] uppercase text-on-surface-variant">
+                      {acc.institution}
+                    </p>
+                    {dashboard.accounts.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteAccount(acc.id);
+                          void loadAll();
+                        }}
+                        className="rounded p-1 text-on-surface-variant hover:text-rose-400"
+                        title="Delete account"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                   <p className="mt-1 truncate text-xs font-semibold text-on-surface">
                     {acc.name}
                   </p>
@@ -489,6 +527,13 @@ export default function BudgetsPage() {
             onClose={() => setRecurringModalOpen(false)}
             accounts={dashboard.accounts}
             onCreated={() => void loadAll()}
+          />
+          <AccountTransferModal
+            open={accountModalTab !== null}
+            initialTab={accountModalTab ?? "account"}
+            onClose={() => setAccountModalTab(null)}
+            accounts={dashboard.accounts}
+            onSuccess={() => void loadAll()}
           />
         </>
       )}

@@ -36,6 +36,11 @@ BANK_SIGNATURES: list[tuple[str, tuple[str, ...]]] = [
 LINE_DATE_RE = re.compile(
     r"^(\d{2}[/-]\d{2}[/-]\d{2,4}|\d{4}[/-]\d{2}[/-]\d{2}|\d{1,2}[\s-][A-Za-z]{3}[\s-]\d{2,4})\s+(.+)$"
 )
+NOISE_LINE_RE = re.compile(
+    r"^(?:page\s+\d+\s+of\s+\d+|opening\s+balance|closing\s+balance|statement\s+(?:period|summary|from)|"
+    r"account\s+(?:no|number|holder)|ifsc|branch|generated\s+on|date\s+(?:narration|particulars|description))",
+    re.IGNORECASE,
+)
 UPI_SLASH_RE = re.compile(r"UPI[/-](?:CR|DR)?[/-]?([A-Za-z0-9._\s&-]{2,40})[/-]([0-9]{8,18})?", re.IGNORECASE)
 UTR_RE = re.compile(r"(?:UTR|REF(?:\s*NO)?|TXN\s*ID|IMPS|NEFT|UPI)[:/\s#-]*([A-Z0-9]{8,22})", re.IGNORECASE)
 AMOUNT_TOKEN_RE = re.compile(r"(?:₹|Rs\.?|INR)?\s*[-+]?\d[\d,]*\.\d{1,2}|(?:₹|Rs\.?|INR)\s*[-+]?\d[\d,]*")
@@ -278,43 +283,88 @@ def _decrypt_pdf_if_needed(raw_bytes: bytes, password: str | None) -> bytes:
     return out.getvalue()
 
 
+def _stitch_multiline_blocks(full_text: str) -> list[tuple[date, str]]:
+    """Merge wrapped continuation lines (long UPI narrations/UTRs) onto their parent dated row."""
+    blocks: list[tuple[date, str]] = []
+    for raw_line in full_text.splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        if not line or NOISE_LINE_RE.match(line):
+            continue
+        m = LINE_DATE_RE.match(line)
+        if m:
+            tx_date = parse_date(m.group(1))
+            if tx_date is not None:
+                blocks.append((tx_date, m.group(2).strip()))
+                continue
+        if blocks:
+            # Append wrapped narration / UTR / trailing amount line (cap at 360 chars to avoid page footers)
+            prev_date, prev_text = blocks[-1]
+            if len(prev_text) < 360:
+                blocks[-1] = (prev_date, f"{prev_text} {line}".strip())
+    return blocks
+
+
 def _parse_pdf_text_lines(full_text: str) -> tuple[list[ParsedStatementRow], int]:
     parsed: list[ParsedStatementRow] = []
     skipped = 0
-    for raw_line in full_text.splitlines():
-        line = re.sub(r"\s+", " ", raw_line).strip()
-        m = LINE_DATE_RE.match(line)
-        if not m:
-            continue
-        tx_date = parse_date(m.group(1))
-        if tx_date is None:
-            skipped += 1
-            continue
+    prev_balance: float | None = None
 
-        rest = m.group(2)
-        # Look for Dr/Cr hint or trailing amounts (often [amount, running_balance] or [amount])
+    for tx_date, rest in _stitch_multiline_blocks(full_text):
         lower_rest = rest.lower()
         amt_matches = list(AMOUNT_TOKEN_RE.finditer(rest))
+        if re.search(r"\b(?:opening\s+balance|brought\s+forward|b/f)\b", lower_rest):
+            if amt_matches:
+                ob = parse_amount(amt_matches[-1].group(0))
+                if ob is not None:
+                    prev_balance = ob
+            continue
+        if re.search(r"\b(?:closing\s+balance|carried\s+forward|c/f)\b", lower_rest):
+            continue
         if not amt_matches:
             skipped += 1
             continue
 
-        # If 2+ trailing numbers exist (tx amount + closing balance), pick second-to-last; else last
-        chosen_match = amt_matches[-2] if len(amt_matches) >= 2 else amt_matches[-1]
+        # If 2+ trailing numbers exist (tx amount + closing balance), pick second-to-last & track balance
+        running_bal: float | None = None
+        if len(amt_matches) >= 2:
+            chosen_match = amt_matches[-2]
+            running_bal = parse_amount(amt_matches[-1].group(0))
+        else:
+            chosen_match = amt_matches[-1]
+
         val = parse_amount(chosen_match.group(0))
         if val is None or abs(val) < 1e-9:
             skipped += 1
             continue
 
-        if val > 0 and (" dr" in lower_rest or "debit" in lower_rest or "withdrawal" in lower_rest or "paid to" in lower_rest):
+        explicit_dr = any(k in lower_rest for k in (" dr", "debit", "withdrawal", "paid to", "sent to"))
+        explicit_cr = any(k in lower_rest for k in (" cr", "credit", "deposit", "salary", "received from", "refund"))
+
+        if val > 0 and explicit_dr:
             val = -abs(val)
-        elif val > 0 and not any(k in lower_rest for k in (" cr", "credit", "deposit", "salary", "received", "refund")):
-            # Default bank line without explicit Cr marker in UPI statements: keep negative if "upi/" unless credited
-            if "upi" in lower_rest:
+        elif val > 0 and explicit_cr:
+            val = abs(val)
+        elif val > 0 and prev_balance is not None and running_bal is not None:
+            # Running-balance delta check resolves debit vs credit cleanly
+            if abs((prev_balance - val) - running_bal) < 1.0:
                 val = -abs(val)
+            elif abs((prev_balance + val) - running_bal) < 1.0:
+                val = abs(val)
+            elif "upi" in lower_rest:
+                val = -abs(val)
+        elif val > 0 and "upi" in lower_rest:
+            val = -abs(val)
+
+        if running_bal is not None:
+            prev_balance = running_bal
 
         narration = rest[: chosen_match.start()].strip(" -|")
         merchant, ref_id = extract_reference_and_merchant(narration)
+        if not ref_id:
+            # Check full stitched block in case UTR appeared after amount or on wrapped line
+            utr_full = UTR_RE.search(rest)
+            if utr_full:
+                ref_id = utr_full.group(1)
         rail = infer_payment_rail(merchant, narration)
         parsed.append(
             ParsedStatementRow(
@@ -333,6 +383,7 @@ def _parse_pdf_text_lines(full_text: str) -> tuple[list[ParsedStatementRow], int
 def parse_pdf_statement(raw_bytes: bytes, password: str | None = None) -> tuple[str, list[ParsedStatementRow], int]:
     decrypted = _decrypt_pdf_if_needed(raw_bytes, password)
     table_rows: list[list[str | None]] = []
+    text_table_rows: list[list[str | None]] = []
     text_chunks: list[str] = []
 
     with pdfplumber.open(io.BytesIO(decrypted)) as pdf:
@@ -340,8 +391,18 @@ def parse_pdf_statement(raw_bytes: bytes, password: str | None = None) -> tuple[
             txt = page.extract_text() or ""
             if txt:
                 text_chunks.append(txt)
-            for table in page.extract_tables() or []:
+            extracted = page.extract_tables() or []
+            for table in extracted:
                 table_rows.extend(table)
+            if not extracted:
+                for table in page.extract_tables(
+                    table_settings={
+                        "vertical_strategy": "text",
+                        "horizontal_strategy": "text",
+                        "snap_tolerance": 4,
+                    }
+                ) or []:
+                    text_table_rows.extend(table)
 
     full_text = "\n".join(text_chunks)
     detected = detect_statement_format(full_text[:2000], is_pdf=True)
@@ -349,6 +410,10 @@ def parse_pdf_statement(raw_bytes: bytes, password: str | None = None) -> tuple[
     parsed_from_tables, skipped_tables = _parse_table_rows(table_rows)
     if parsed_from_tables:
         return detected, parsed_from_tables, skipped_tables
+
+    parsed_from_text_tables, skipped_text_tables = _parse_table_rows(text_table_rows)
+    if parsed_from_text_tables:
+        return detected, parsed_from_text_tables, skipped_text_tables
 
     parsed_lines, skipped_lines = _parse_pdf_text_lines(full_text)
     return detected, parsed_lines, skipped_lines

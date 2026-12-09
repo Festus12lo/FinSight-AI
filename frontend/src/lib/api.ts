@@ -122,6 +122,36 @@ export function fetchMe(): Promise<User> {
   return apiFetch<User>("/auth/me");
 }
 
+export function fetchAuthConfig(): Promise<{ enable_demo_mode: boolean }> {
+  return apiFetch<{ enable_demo_mode: boolean }>("/auth/config", undefined, false);
+}
+
+export function updateMyProfile(payload: Partial<{
+  name: string;
+  persona_type: PersonaType;
+  monthly_income_target: number;
+}>): Promise<User> {
+  return apiFetch<User>("/auth/me", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createAccount(payload: {
+  name: string;
+  account_type: Account["account_type"];
+  institution: string;
+  currency?: string;
+  balance: number;
+}): Promise<Account> {
+  return apiFetch<Account>("/accounts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ currency: "INR", ...payload }),
+  });
+}
+
 // --- Dashboard & ML ---
 
 export function fetchDashboard(params: {

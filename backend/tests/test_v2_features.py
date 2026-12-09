@@ -292,3 +292,62 @@ def test_phase3_wealth_xirr_and_indian_tax_engine():
     )
     assert chat.status_code == 200
     assert "Regime" in chat.json()["answer"]
+
+
+def test_phase4_multiline_pdf_running_balance_and_auth_hardening():
+    from app.core.config import Settings
+    from app.services.statement_parser import parse_pdf_statement
+
+    # Multi-line wrapped narration without explicit Dr/Cr (inferred from running balance)
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=11)
+    pdf.cell(0, 8, "State Bank of India Statement", new_x="LMARGIN", new_y="NEXT")
+    lines = [
+        "01-12-2026 Opening Balance 10000.00",
+        "02-12-2026 UPI/ZOMATO/ORDER",
+        "Ref 556677889900 450.00 9550.00",
+        "03-12-2026 IMPS/CLIENT PAYOUT",
+        "UTR990011223344 15000.00 24550.00",
+    ]
+    for ln in lines:
+        pdf.cell(0, 8, ln, new_x="LMARGIN", new_y="NEXT")
+
+    detected, rows, _ = parse_pdf_statement(bytes(pdf.output()))
+    assert detected == "State Bank of India (PDF)"
+    assert len(rows) == 2
+    assert rows[0].amount == -450.0
+    assert rows[0].reference_id == "556677889900"
+    assert rows[1].amount == 15000.0
+    assert rows[1].reference_id == "990011223344"
+
+    # Healthcheck + auth config + weak password rejection
+    client = _setup_client()
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    assert health.json()["database"] == "connected"
+    assert health.json()["version"] == "2.0.0"
+
+    cfg = client.get("/api/v1/auth/config")
+    assert cfg.status_code == 200
+    assert cfg.json()["enable_demo_mode"] is True
+
+    weak = client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Short Pass",
+            "email": "short@example.in",
+            "password": "123",
+            "persona_type": "student_1000",
+            "monthly_income_target": 1000.0,
+        },
+    )
+    assert weak.status_code == 422
+
+    # Prod JWT check blocks default dev secret
+    prod_settings = Settings(environment="production")
+    try:
+        prod_settings.validate_production_security()
+        assert False, "Expected RuntimeError for default prod JWT secret"
+    except RuntimeError:
+        pass

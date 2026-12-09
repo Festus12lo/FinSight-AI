@@ -10,13 +10,13 @@ from alembic import context
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core.config import get_settings
-from app.core.database import Base
+from app.core.database import Base, _normalize_db_url
 import app.models.finance  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+config.set_main_option("sqlalchemy.url", _normalize_db_url(get_settings().database_url))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

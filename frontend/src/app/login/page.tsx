@@ -1,9 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { GraduationCap, Landmark, Sparkles, Wallet } from "lucide-react";
-import { loginUser, loginWithDemo, registerUser } from "@/lib/api";
+import { fetchAuthConfig, loginUser, loginWithDemo, registerUser } from "@/lib/api";
 import type { PersonaType } from "@/lib/types";
 
 export default function LoginPage() {
@@ -16,6 +16,13 @@ export default function LoginPage() {
   const [allowance, setAllowance] = useState("1000");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [demoEnabled, setDemoEnabled] = useState(true);
+
+  useEffect(() => {
+    void fetchAuthConfig()
+      .then((cfg) => setDemoEnabled(cfg.enable_demo_mode))
+      .catch(() => setDemoEnabled(true));
+  }, []);
 
   async function handleDemo(profile: "student_1000" | "student_500" | "salaried") {
     setBusy(true);
@@ -70,6 +77,7 @@ export default function LoginPage() {
         </div>
 
         {/* 1-Click Demo Personas */}
+        {demoEnabled && (
         <div className="rounded-2xl border border-white/[0.08] bg-surface-container-low p-5">
           <p className="mb-3 font-mono text-[10px] uppercase tracking-widest text-secondary">
             Instant Demo Profiles (No Sign-Up Needed)
@@ -136,6 +144,7 @@ export default function LoginPage() {
             </button>
           </div>
         </div>
+        )}
 
         {/* Standard Register / Sign In */}
         <div className="rounded-2xl border border-white/[0.08] bg-surface-container-low p-6">
@@ -210,9 +219,10 @@ export default function LoginPage() {
             <input
               type="password"
               required
+              minLength={mode === "register" ? 8 : 1}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Password"
+              placeholder={mode === "register" ? "Password (min 8 characters)" : "Password"}
               className="w-full rounded-lg border border-white/[0.1] bg-surface-container-lowest px-3.5 py-2.5 text-on-surface focus:border-secondary focus:outline-none"
             />
 
