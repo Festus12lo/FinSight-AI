@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Sparkles, Upload, X } from "lucide-react";
 import { importTransactionsCsv, previewCsvImport } from "@/lib/api";
 import { formatCurrencyExact } from "@/lib/format";
@@ -25,6 +25,12 @@ export function CsvImportModal({
   const [result, setResult] = useState<CSVImportResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (open && accounts.length > 0 && !accounts.some((a) => a.id === accountId)) {
+      setAccountId(accounts[0].id);
+    }
+  }, [open, accounts, accountId]);
 
   if (!open) return null;
 
@@ -170,7 +176,7 @@ export function CsvImportModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.05]">
-                    {preview.rows.slice(0, 12).map((row, i) => (
+                    {preview.rows.map((row, i) => (
                       <tr key={i}>
                         <td className="p-2.5 font-mono text-[11px] text-on-surface-variant">
                           {row.tx_date}

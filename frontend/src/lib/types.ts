@@ -31,11 +31,12 @@ export interface Transaction {
   description: string;
   amount: number;
   category: string;
-  tx_type: "income" | "expense" | "sip_goal";
+  tx_type: "income" | "expense" | "sip_goal" | "transfer";
   payment_method: string;
   is_recurring: boolean;
   split_status?: "owed_to_me" | "i_owe" | "settled" | null;
   split_counterparty?: string | null;
+  transfer_group_id?: string | null;
   source: string;
   account_name?: string | null;
 }
@@ -174,6 +175,7 @@ export interface MLModelBenchmark {
   rmse: number;
   r2_score: number;
   is_selected: boolean;
+  status?: "benchmarked" | "insufficient_history";
 }
 
 export interface CategoryForecastItem {

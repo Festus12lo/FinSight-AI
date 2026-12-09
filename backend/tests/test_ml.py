@@ -55,3 +55,20 @@ def test_monte_carlo_sip_simulator_ordering():
     assert len(res.series) == 3
     assert res.final_p10 <= res.final_p50 <= res.final_p90
     assert res.final_invested > 500.0
+
+
+def test_ml_forecaster_short_history_status():
+    short_cf = [
+        CashFlowPoint(
+            month=f"2026-{m:02d}",
+            label=f"M{m}",
+            income=1000.0,
+            expenses=600.0,
+            net_cash_flow=400.0,
+            savings_rate=40.0,
+        )
+        for m in range(1, 4)
+    ]
+    _, _, benchmarks, _ = build_cash_flow_forecast(short_cf, current_net_worth=1000.0, horizon_months=2)
+    assert len(benchmarks) == 3
+    assert all(b.status == "insufficient_history" and b.r2_score == 0.0 for b in benchmarks)

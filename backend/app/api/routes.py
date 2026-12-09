@@ -1,3 +1,4 @@
+from uuid import uuid4
 from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from sqlalchemy import func, select
@@ -9,6 +10,7 @@ from app.models.finance import Account, Alert, BudgetGoal, SavingsGoal, Transact
 from app.schemas.finance import (
     AccountCreate,
     AccountRead,
+    AccountUpdate,
     AIChatRequest,
     AIChatResponse,
     AIInsightsResponse,
@@ -31,6 +33,8 @@ from app.schemas.finance import (
     TransactionPage,
     TransactionRead,
     TransactionUpdate,
+    TransferCreate,
+    TransferResponse,
 )
 from app.services.ai import resolve_ai_provider
 from app.services.analytics import (
@@ -42,7 +46,7 @@ from app.services.importer import import_csv_transactions, preview_csv_transacti
 from app.services.ml.categorizer import predict_category
 from app.services.ml.recommender import generate_budget_recommendations, simulate_sip_monte_carlo
 from app.services.reports import generate_csv_report, generate_pdf_report
-from app.services.seeder import seed_user_portfolio
+from app.services.seeder import DEMO_USERS, seed_user_portfolio
 
 router = APIRouter()
 
@@ -61,6 +65,7 @@ def _to_tx_read(tx: Transaction, account_name: str | None = None) -> Transaction
         is_recurring=tx.is_recurring,
         split_status=tx.split_status,  # type: ignore[arg-type]
         split_counterparty=tx.split_counterparty,
+        transfer_group_id=tx.transfer_group_id,
         source=tx.source,
         account_name=account_name,
     )
@@ -130,6 +135,101 @@ def create_account(
     db.commit()
     db.refresh(account)
     return AccountRead.model_validate(account)
+
+
+@router.patch("/accounts/{account_id}", response_model=AccountRead)
+def update_account(
+    account_id: int,
+    payload: AccountUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AccountRead:
+    account = db.scalar(
+        select(Account).where(Account.id == account_id, Account.user_id == current_user.id)
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    for field, val in payload.model_dump(exclude_unset=True).items():
+        setattr(account, field, val)
+    db.commit()
+    db.refresh(account)
+    return AccountRead.model_validate(account)
+
+
+@router.delete("/accounts/{account_id}", status_code=204)
+def delete_account(
+    account_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    account = db.scalar(
+        select(Account).where(Account.id == account_id, Account.user_id == current_user.id)
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    db.delete(account)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/transfers", response_model=TransferResponse, status_code=201)
+def create_transfer(
+    payload: TransferCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> TransferResponse:
+    if payload.from_account_id == payload.to_account_id:
+        raise HTTPException(status_code=400, detail="Source and destination accounts must differ.")
+
+    from_acc = db.scalar(
+        select(Account).where(Account.id == payload.from_account_id, Account.user_id == current_user.id)
+    )
+    to_acc = db.scalar(
+        select(Account).where(Account.id == payload.to_account_id, Account.user_id == current_user.id)
+    )
+    if not from_acc or not to_acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+
+    group_id = uuid4().hex[:16]
+    out_tx = Transaction(
+        user_id=current_user.id,
+        account_id=from_acc.id,
+        tx_date=payload.tx_date,
+        merchant=f"Transfer to {to_acc.name}",
+        description=payload.description,
+        amount=round(-payload.amount, 2),
+        category="Transfer",
+        tx_type="transfer",
+        payment_method=payload.payment_method,
+        is_recurring=False,
+        transfer_group_id=group_id,
+        source="transfer",
+    )
+    in_tx = Transaction(
+        user_id=current_user.id,
+        account_id=to_acc.id,
+        tx_date=payload.tx_date,
+        merchant=f"Transfer from {from_acc.name}",
+        description=payload.description,
+        amount=round(payload.amount, 2),
+        category="Transfer",
+        tx_type="transfer",
+        payment_method=payload.payment_method,
+        is_recurring=False,
+        transfer_group_id=group_id,
+        source="transfer",
+    )
+    from_acc.balance = round(from_acc.balance - payload.amount, 2)
+    to_acc.balance = round(to_acc.balance + payload.amount, 2)
+    db.add_all([out_tx, in_tx])
+    db.commit()
+    db.refresh(out_tx)
+    db.refresh(in_tx)
+    return TransferResponse(
+        transfer_group_id=group_id,
+        outflow_transaction=_to_tx_read(out_tx, from_acc.name),
+        inflow_transaction=_to_tx_read(in_tx, to_acc.name),
+    )
 
 
 # --- Transactions (Module 2 CRUD + CSV) ---
@@ -391,7 +491,10 @@ def list_budgets(
         db.scalars(select(Transaction).where(Transaction.user_id == current_user.id)).all()
     )
     budget_map = {g.category: g.monthly_limit for g in goals}
-    breakdown = {c.category: c.amount for c in compute_category_breakdown(txs, budget_map)}
+    breakdown = {
+        c.category: c.amount
+        for c in compute_category_breakdown(txs, budget_map, allow_prev_month_fallback=False)
+    }
 
     return [
         BudgetGoalRead(
@@ -429,12 +532,23 @@ def upsert_budget(
         db.add(goal)
     db.commit()
     db.refresh(goal)
+    txs = list(
+        db.scalars(select(Transaction).where(Transaction.user_id == current_user.id)).all()
+    )
+    breakdown = {
+        c.category: c.amount
+        for c in compute_category_breakdown(
+            txs, {goal.category: goal.monthly_limit}, allow_prev_month_fallback=False
+        )
+    }
+    spent = round(breakdown.get(goal.category, 0.0), 2)
+    util = round((spent / goal.monthly_limit) * 100.0, 1) if goal.monthly_limit > 0 else 0.0
     return BudgetGoalRead(
         id=goal.id,
         category=goal.category,
         monthly_limit=goal.monthly_limit,
-        spent_current_month=0.0,
-        utilization_pct=0.0,
+        spent_current_month=spent,
+        utilization_pct=util,
     )
 
 
@@ -597,9 +711,16 @@ def ai_chat(
 @router.post("/demo/reset")
 def reset_demo_data(
     profile: Literal["student_1000", "student_500", "salaried"] | None = Query(default=None),
+    confirm_overwrite: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, str]:
+    demo_emails = {u["email"] for u in DEMO_USERS.values()}
+    if current_user.email not in demo_emails and not confirm_overwrite:
+        raise HTTPException(
+            status_code=400,
+            detail="Demo reset is restricted for custom accounts unless confirm_overwrite=true.",
+        )
     target_profile = profile or (
         current_user.persona_type
         if current_user.persona_type in ("student_1000", "student_500", "salaried")

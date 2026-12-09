@@ -1,5 +1,6 @@
 import { clearAuthSession, getToken, setAuthSession } from "./auth";
 import type {
+  Account,
   AIChatMessage,
   AIChatResponse,
   AIInsightsResponse,
@@ -213,6 +214,46 @@ export function createTransaction(payload: {
   });
 }
 
+export function updateAccount(
+  accountId: number,
+  payload: Partial<{
+    name: string;
+    account_type: Account["account_type"];
+    institution: string;
+    currency: string;
+    balance: number;
+  }>
+): Promise<Account> {
+  return apiFetch<Account>(`/accounts/${accountId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAccount(accountId: number): Promise<void> {
+  return apiFetch<void>(`/accounts/${accountId}`, { method: "DELETE" });
+}
+
+export function createTransfer(payload: {
+  from_account_id: number;
+  to_account_id: number;
+  amount: number;
+  tx_date: string;
+  description?: string;
+  payment_method?: string;
+}): Promise<{
+  transfer_group_id: string;
+  outflow_transaction: Transaction;
+  inflow_transaction: Transaction;
+}> {
+  return apiFetch("/transfers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function updateTransaction(
   txId: number,
   payload: Partial<{
@@ -222,9 +263,11 @@ export function updateTransaction(
     description: string;
     amount: number;
     category: string;
+    tx_type: "income" | "expense" | "sip_goal" | "transfer";
     payment_method: string;
     is_recurring: boolean;
     split_status: "owed_to_me" | "i_owe" | "settled" | null;
+    split_counterparty: string | null;
   }>
 ): Promise<Transaction> {
   return apiFetch<Transaction>(`/transactions/${txId}`, {

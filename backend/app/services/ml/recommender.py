@@ -24,7 +24,7 @@ def generate_budget_recommendations(
     """Recommend smart category budgets using trimmed historical averages & discretionary caps."""
     by_cat_month: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for tx in transactions:
-        if tx.amount >= 0 or tx.tx_type == "sip_goal":
+        if tx.amount >= 0 or tx.tx_type in ("sip_goal", "transfer"):
             continue
         m_key = f"{tx.tx_date.year:04d}-{tx.tx_date.month:02d}"
         by_cat_month[tx.category][m_key] += abs(tx.amount)

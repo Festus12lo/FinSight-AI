@@ -61,6 +61,14 @@ class AccountCreate(AccountBase):
     pass
 
 
+class AccountUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    account_type: Literal["checking", "savings", "investment", "credit_card", "tax_vault"] | None = None
+    institution: str | None = Field(default=None, min_length=1, max_length=120)
+    currency: str | None = Field(default=None, min_length=3, max_length=8)
+    balance: float | None = None
+
+
 class AccountRead(AccountBase):
     id: int
     model_config = ConfigDict(from_attributes=True)
@@ -73,11 +81,12 @@ class TransactionBase(BaseModel):
     description: str = Field(default="", max_length=255)
     amount: float
     category: str = Field(..., min_length=1, max_length=64)
-    tx_type: Literal["income", "expense", "sip_goal"] = "expense"
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"] = "expense"
     payment_method: str = Field(default="UPI", max_length=32)
     is_recurring: bool = False
     split_status: Literal["owed_to_me", "i_owe", "settled"] | None = None
     split_counterparty: str | None = Field(default=None, max_length=80)
+    transfer_group_id: str | None = Field(default=None, max_length=64)
 
 
 class TransactionCreate(TransactionBase):
@@ -91,11 +100,12 @@ class TransactionUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=255)
     amount: float | None = None
     category: str | None = Field(default=None, min_length=1, max_length=64)
-    tx_type: Literal["income", "expense", "sip_goal"] | None = None
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"] | None = None
     payment_method: str | None = Field(default=None, max_length=32)
     is_recurring: bool | None = None
     split_status: Literal["owed_to_me", "i_owe", "settled"] | None = None
     split_counterparty: str | None = Field(default=None, max_length=80)
+    transfer_group_id: str | None = Field(default=None, max_length=64)
 
 
 class TransactionRead(TransactionBase):
@@ -103,6 +113,21 @@ class TransactionRead(TransactionBase):
     source: str
     account_name: str | None = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class TransferCreate(BaseModel):
+    from_account_id: int
+    to_account_id: int
+    amount: float = Field(..., gt=0)
+    tx_date: date
+    description: str = Field(default="Account transfer", max_length=255)
+    payment_method: str = Field(default="NEFT/IMPS", max_length=32)
+
+
+class TransferResponse(BaseModel):
+    transfer_group_id: str
+    outflow_transaction: TransactionRead
+    inflow_transaction: TransactionRead
 
 
 class TransactionPage(BaseModel):
@@ -309,6 +334,7 @@ class MLModelBenchmark(BaseModel):
     rmse: float
     r2_score: float
     is_selected: bool
+    status: Literal["benchmarked", "insufficient_history"] = "benchmarked"
 
 
 class CategoryForecastItem(BaseModel):
