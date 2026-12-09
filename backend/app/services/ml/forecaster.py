@@ -39,12 +39,12 @@ def _filter_completed_months(cash_flow: list[CashFlowPoint]) -> list[CashFlowPoi
     return completed
 
 
-def _build_month_features(series: list[float]) -> tuple[np.ndarray, np.ndarray]:
-    """Build lag + cyclical seasonality features for monthly expense regression."""
+def _build_month_features(series: list[float], month_nums: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Build lag + true calendar seasonality features for monthly expense regression."""
     rows: list[list[float]] = []
     targets: list[float] = []
     for i in range(2, len(series)):
-        month_num = (i % 12) + 1
+        month_num = month_nums[i]
         rows.append(
             [
                 float(i),
@@ -59,7 +59,10 @@ def _build_month_features(series: list[float]) -> tuple[np.ndarray, np.ndarray]:
     return np.array(rows, dtype=float), np.array(targets, dtype=float)
 
 
-def _evaluate_models(expenses: list[float]) -> tuple[str, list[MLModelBenchmark], object, np.ndarray]:
+def _evaluate_models(
+    expenses: list[float],
+    month_nums: list[int],
+) -> tuple[str, list[MLModelBenchmark], object, np.ndarray, dict[int, float]]:
     """Compare Ridge, RandomForestRegressor, and GradientBoostingRegressor using walk-forward validation."""
     candidates = {
         "RandomForestRegressor": lambda: RandomForestRegressor(n_estimators=60, max_depth=4, random_state=42),
@@ -70,20 +73,20 @@ def _evaluate_models(expenses: list[float]) -> tuple[str, list[MLModelBenchmark]
     }
 
     if len(expenses) < 5:
-        avg_exp = mean(expenses) if expenses else 0.0
         benchmarks = [
             MLModelBenchmark(
                 model_name=name,
-                mae=round(avg_exp * 0.08, 2),
-                rmse=round(avg_exp * 0.1, 2),
-                r2_score=0.75,
+                mae=0.0,
+                rmse=0.0,
+                r2_score=0.0,
                 is_selected=(name == "RandomForestRegressor"),
+                status="insufficient_history",
             )
             for name in candidates
         ]
-        return "RandomForestRegressor", benchmarks, None, np.zeros(max(1, len(expenses)))
+        return "RandomForestRegressor", benchmarks, None, np.zeros(max(1, len(expenses))), {}
 
-    X, y = _build_month_features(expenses)
+    X, y = _build_month_features(expenses, month_nums)
     val_splits = min(3, max(1, len(X) // 3))
     train_end = len(X) - val_splits
 
@@ -92,22 +95,25 @@ def _evaluate_models(expenses: list[float]) -> tuple[str, list[MLModelBenchmark]
     best_mae = float("inf")
     best_model = None
     best_preds = np.zeros(len(y))
+    best_oos: dict[int, float] = {}
 
     for name, factory in candidates.items():
         val_preds: list[float] = []
         val_actuals: list[float] = []
+        oos_map: dict[int, float] = {}
         for split_idx in range(train_end, len(X)):
             m = factory()
             m.fit(X[:split_idx], y[:split_idx])
-            pred = float(m.predict(X[split_idx : split_idx + 1])[0])
-            val_preds.append(max(0.0, pred))
+            pred = max(0.0, float(m.predict(X[split_idx : split_idx + 1])[0]))
+            val_preds.append(pred)
             val_actuals.append(float(y[split_idx]))
+            oos_map[split_idx] = pred
 
         errs = np.array(val_actuals) - np.array(val_preds)
         mae = float(np.mean(np.abs(errs)))
         rmse = float(np.sqrt(np.mean(errs ** 2)))
 
-        # Fit on all available samples for final inference & R2 score
+        # Fit on all available samples for future inference & R2 score
         full_model = factory()
         full_model.fit(X, y)
         in_preds = np.maximum(0.0, full_model.predict(X))
@@ -122,6 +128,7 @@ def _evaluate_models(expenses: list[float]) -> tuple[str, list[MLModelBenchmark]
                 rmse=round(rmse, 2),
                 r2_score=round(r2, 3),
                 is_selected=False,
+                status="benchmarked",
             )
         )
         if mae < best_mae:
@@ -129,11 +136,12 @@ def _evaluate_models(expenses: list[float]) -> tuple[str, list[MLModelBenchmark]
             best_name = name
             best_model = full_model
             best_preds = in_preds
+            best_oos = oos_map
 
     for b in benchmarks:
         b.is_selected = b.model_name == best_name
 
-    return best_name, benchmarks, best_model, best_preds
+    return best_name, benchmarks, best_model, best_preds, best_oos
 
 
 def build_cash_flow_forecast(
@@ -148,15 +156,19 @@ def build_cash_flow_forecast(
     completed = _filter_completed_months(cash_flow)
     incomes = [p.income for p in completed[-6:]]
     expenses = [p.expenses for p in completed]
+    month_nums = [int(p.month.split("-")[1]) for p in completed]
 
     avg_income = mean(incomes) if incomes else 0.0
-    selected_name, benchmarks, model, in_sample_preds = _evaluate_models(expenses)
+    selected_name, benchmarks, model, in_sample_preds, oos_preds = _evaluate_models(expenses, month_nums)
 
-    # Predicted vs Actual historical comparison
+    # Predicted vs Actual historical comparison (prefer walk-forward out-of-sample on validation split)
     pva: list[PredictedVsActualPoint] = []
     for idx, pt in enumerate(completed):
-        if idx >= 2 and len(in_sample_preds) > (idx - 2):
-            pred_val = float(in_sample_preds[idx - 2])
+        sample_idx = idx - 2
+        if idx >= 2 and sample_idx in oos_preds:
+            pred_val = oos_preds[sample_idx]
+        elif idx >= 2 and len(in_sample_preds) > sample_idx:
+            pred_val = float(in_sample_preds[sample_idx])
         else:
             pred_val = pt.expenses
         pva.append(
@@ -184,7 +196,7 @@ def build_cash_flow_forecast(
         m_key, m_label = _next_month_key(anchor_month, step)
         if model is not None and len(exp_history) >= 3:
             idx_t = len(exp_history)
-            month_num = (idx_t % 12) + 1
+            month_num = int(m_key.split("-")[1])
             feat = np.array(
                 [
                     [
@@ -246,7 +258,7 @@ def forecast_categories(transactions: list[Transaction]) -> list[CategoryForecas
     by_cat_month: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     all_months: set[str] = set()
     for tx in transactions:
-        if tx.amount >= 0:
+        if tx.amount >= 0 or tx.tx_type in ("sip_goal", "transfer"):
             continue
         m_key = f"{tx.tx_date.year:04d}-{tx.tx_date.month:02d}"
         by_cat_month[tx.category][m_key] += abs(tx.amount)
@@ -309,7 +321,7 @@ def build_daily_burn_forecast(
     prev_year = today.year if today.month > 1 else today.year - 1
 
     for tx in transactions:
-        if tx.amount >= 0:
+        if tx.amount >= 0 or tx.tx_type in ("sip_goal", "transfer"):
             continue
         if tx.tx_date.year == today.year and tx.tx_date.month == today.month:
             curr_daily[tx.tx_date.day] += abs(tx.amount)

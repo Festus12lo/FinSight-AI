@@ -195,3 +195,111 @@ def test_ml_insights_alerts_goals_ai_and_pdf_csv_reports():
     csv_res = client.get("/api/v1/reports/export?format=csv", headers=headers)
     assert csv_res.status_code == 200
     assert "FinSight AI" in csv_res.text
+
+
+def test_phase0_fixes_accounts_transfers_and_guards():
+    client = _setup_client()
+
+    # Register isolated user with two accounts
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Phase Zero User",
+            "email": "p0@example.in",
+            "password": "secret123",
+            "persona_type": "salaried",
+            "monthly_income_target": 50000.0,
+        },
+    )
+    assert reg.status_code == 201
+    headers = _auth_header(reg.json()["access_token"])
+
+    # Demo reset guard for non-demo user
+    blocked_reset = client.post("/api/v1/demo/reset", headers=headers)
+    assert blocked_reset.status_code == 400
+
+    # Create second account and update it
+    acc2 = client.post(
+        "/api/v1/accounts",
+        headers=headers,
+        json={
+            "name": "UPI Wallet",
+            "account_type": "savings",
+            "institution": "PhonePe",
+            "currency": "INR",
+            "balance": 1000.0,
+        },
+    )
+    assert acc2.status_code == 201
+    acc2_id = acc2.json()["id"]
+    upd_acc = client.patch(
+        f"/api/v1/accounts/{acc2_id}",
+        headers=headers,
+        json={"name": "UPI Pocket Updated"},
+    )
+    assert upd_acc.status_code == 200
+    assert upd_acc.json()["name"] == "UPI Pocket Updated"
+
+    accounts = client.get("/api/v1/accounts", headers=headers).json()
+    acc1_id = accounts[0]["id"]
+
+    # Transfer between accounts does not inflate income/expenses
+    tr = client.post(
+        "/api/v1/transfers",
+        headers=headers,
+        json={
+            "from_account_id": acc1_id,
+            "to_account_id": acc2_id,
+            "amount": 5000.0,
+            "tx_date": "2026-12-05",
+            "description": "Topup UPI wallet",
+        },
+    )
+    assert tr.status_code == 201
+    dash_after_transfer = client.get("/api/v1/dashboard", headers=headers).json()
+    assert dash_after_transfer["kpis"]["monthly_income"] == 0.0
+    assert dash_after_transfer["kpis"]["monthly_expenses"] == 0.0
+    assert dash_after_transfer["kpis"]["net_worth"] == 51000.0
+
+    # Patch transaction tx_type & split_counterparty persists
+    created = client.post(
+        "/api/v1/transactions",
+        headers=headers,
+        json={
+            "account_id": acc2_id,
+            "tx_date": "2026-12-06",
+            "merchant": "Nifty SIP",
+            "description": "Initial entry",
+            "amount": -1000.0,
+            "category": "Food & Dining",
+            "tx_type": "expense",
+            "payment_method": "UPI",
+            "is_recurring": False,
+        },
+    ).json()
+    patched = client.patch(
+        f"/api/v1/transactions/{created['id']}",
+        headers=headers,
+        json={
+            "tx_type": "sip_goal",
+            "category": "SIP & Savings",
+            "split_status": "owed_to_me",
+            "split_counterparty": "Ananya",
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["tx_type"] == "sip_goal"
+    assert patched.json()["split_counterparty"] == "Ananya"
+
+    # Budget upsert returns actual current-month spend (0 here since sip_goal is not consumption)
+    b = client.put(
+        "/api/v1/budgets",
+        headers=headers,
+        json={"category": "Food & Dining", "monthly_limit": 2000.0},
+    )
+    assert b.status_code == 200
+    assert b.json()["spent_current_month"] == 0.0
+
+    # Delete second account
+    del_acc = client.delete(f"/api/v1/accounts/{acc2_id}", headers=headers)
+    assert del_acc.status_code == 204

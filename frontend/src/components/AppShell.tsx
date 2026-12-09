@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { LogOut, Plus, Sparkles, UserCheck } from "lucide-react";
+import { LogOut, Plus, Settings, Sparkles, UserCheck, X } from "lucide-react";
 import { CopilotDrawer } from "@/components/popups/CopilotDrawer";
-import { loginWithDemo } from "@/lib/api";
-import { clearAuthSession, getToken } from "@/lib/auth";
-import type { AIInsightsResponse, User } from "@/lib/types";
+import { fetchAuthConfig, loginWithDemo, updateMyProfile } from "@/lib/api";
+import { clearAuthSession, getToken, setAuthSession } from "@/lib/auth";
+import type { AIInsightsResponse, PersonaType, User } from "@/lib/types";
 
 interface AppShellProps {
   user: User | null;
@@ -30,18 +30,55 @@ export function AppShell({
   const router = useRouter();
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [personaMenuOpen, setPersonaMenuOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [demoEnabled, setDemoEnabled] = useState(true);
   const [switching, setSwitching] = useState(false);
+
+  const [profName, setProfName] = useState(user?.name ?? "");
+  const [profPersona, setProfPersona] = useState<PersonaType>(user?.persona_type ?? "student_1000");
+  const [profIncome, setProfIncome] = useState(String(user?.monthly_income_target ?? 1000));
+  const [savingProfile, setSavingProfile] = useState(false);
 
   useEffect(() => {
     if (!getToken() && pathname !== "/login") {
       router.replace("/login");
     }
+    void fetchAuthConfig()
+      .then((c) => setDemoEnabled(c.enable_demo_mode))
+      .catch(() => setDemoEnabled(true));
   }, [pathname, router]);
+
+  useEffect(() => {
+    if (user) {
+      setProfName(user.name);
+      setProfPersona(user.persona_type);
+      setProfIncome(String(user.monthly_income_target));
+    }
+  }, [user]);
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      const updated = await updateMyProfile({
+        name: profName.trim(),
+        persona_type: profPersona,
+        monthly_income_target: Number(profIncome) || 0,
+      });
+      const tok = getToken();
+      if (tok) setAuthSession(tok, updated);
+      setProfileOpen(false);
+      if (onPersonaChanged) onPersonaChanged();
+    } finally {
+      setSavingProfile(false);
+    }
+  }
 
   const navItems = [
     { href: "/", label: "Overview" },
     { href: "/predictions", label: isStudentMode ? "Burn & ML" : "Predictions & ML" },
-    { href: "/budgets", label: isStudentMode ? "Budgets & Jars" : "Budgets & Wealth" },
+    { href: "/budgets", label: isStudentMode ? "Budgets & Jars" : "Budgets & Bills" },
+    { href: "/wealth", label: "Wealth & Tax" },
     { href: "/ledger", label: "Ledger & UPI" },
   ];
 
@@ -121,34 +158,49 @@ export function AppShell({
 
               {personaMenuOpen && (
                 <div className="absolute right-0 mt-2 w-60 rounded-xl border border-white/[0.12] bg-surface-container-low p-2 shadow-2xl">
-                  <p className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-on-surface-variant">
-                    Switch Demo Persona
-                  </p>
+                  {demoEnabled && (
+                    <>
+                      <p className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-on-surface-variant">
+                        Switch Demo Persona
+                      </p>
+                      <button
+                        type="button"
+                        disabled={switching}
+                        onClick={() => void handleSwitchPersona("student_1000")}
+                        className="block w-full rounded-lg px-2.5 py-2 text-left text-xs text-on-surface hover:bg-surface-container-high"
+                      >
+                        Student Allowance (₹1,000/mo)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={switching}
+                        onClick={() => void handleSwitchPersona("student_500")}
+                        className="block w-full rounded-lg px-2.5 py-2 text-left text-xs text-on-surface hover:bg-surface-container-high"
+                      >
+                        Micro-Budget Student (₹500/mo)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={switching}
+                        onClick={() => void handleSwitchPersona("salaried")}
+                        className="block w-full rounded-lg px-2.5 py-2 text-left text-xs text-on-surface hover:bg-surface-container-high"
+                      >
+                        Salaried Earner (₹1.65L/mo)
+                      </button>
+                      <div className="my-1 border-t border-white/[0.08]" />
+                    </>
+                  )}
                   <button
                     type="button"
-                    disabled={switching}
-                    onClick={() => void handleSwitchPersona("student_1000")}
-                    className="block w-full rounded-lg px-2.5 py-2 text-left text-xs text-on-surface hover:bg-surface-container-high"
+                    onClick={() => {
+                      setPersonaMenuOpen(false);
+                      setProfileOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-on-surface hover:bg-surface-container-high"
                   >
-                    Student Allowance (₹1,000/mo)
+                    <Settings className="h-3.5 w-3.5 text-secondary" />
+                    Profile &amp; Income Target
                   </button>
-                  <button
-                    type="button"
-                    disabled={switching}
-                    onClick={() => void handleSwitchPersona("student_500")}
-                    className="block w-full rounded-lg px-2.5 py-2 text-left text-xs text-on-surface hover:bg-surface-container-high"
-                  >
-                    Micro-Budget Student (₹500/mo)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={switching}
-                    onClick={() => void handleSwitchPersona("salaried")}
-                    className="block w-full rounded-lg px-2.5 py-2 text-left text-xs text-on-surface hover:bg-surface-container-high"
-                  >
-                    Salaried Earner (₹1.65L/mo)
-                  </button>
-                  <div className="my-1 border-t border-white/[0.08]" />
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -212,6 +264,67 @@ export function AppShell({
         insightsData={insightsData}
         isStudentMode={isStudentMode}
       />
+
+      {profileOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-white/[0.12] bg-surface-container-low p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-on-surface">Profile &amp; Income Target</h3>
+              <button
+                type="button"
+                onClick={() => setProfileOpen(false)}
+                className="rounded-lg p-1 text-on-surface-variant hover:bg-surface-container-high"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveProfile} className="space-y-3 text-xs">
+              <input
+                type="text"
+                required
+                value={profName}
+                onChange={(e) => setProfName(e.target.value)}
+                placeholder="Display Name"
+                className="w-full rounded-lg border border-white/[0.1] bg-surface-container-lowest px-3 py-2 text-on-surface"
+              />
+              <select
+                value={profPersona}
+                onChange={(e) => setProfPersona(e.target.value as PersonaType)}
+                className="w-full rounded-lg border border-white/[0.1] bg-surface-container-lowest px-3 py-2 text-on-surface"
+              >
+                <option value="student_1000">Student Mode</option>
+                <option value="student_500">Micro-Budget Student</option>
+                <option value="salaried">Salaried / Earner Mode</option>
+                <option value="custom">Custom</option>
+              </select>
+              <input
+                type="number"
+                min={0}
+                value={profIncome}
+                onChange={(e) => setProfIncome(e.target.value)}
+                placeholder="Monthly Income / Allowance Target (₹)"
+                className="w-full rounded-lg border border-white/[0.1] bg-surface-container-lowest px-3 py-2 font-mono text-on-surface"
+              />
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen(false)}
+                  className="rounded-lg border border-white/[0.12] px-4 py-2 text-on-surface-variant"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="rounded-lg bg-primary-container px-4 py-2 font-semibold text-on-primary"
+                >
+                  {savingProfile ? "Saving..." : "Save"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

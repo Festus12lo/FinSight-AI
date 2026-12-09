@@ -52,7 +52,7 @@ export function TransactionModal({
   const [description, setDescription] = useState(initialTx?.description ?? "");
   const [amount, setAmount] = useState(initialTx ? String(Math.abs(initialTx.amount)) : "");
   const [kind, setKind] = useState<"expense" | "income" | "sip_goal">(
-    initialTx?.tx_type ?? "expense"
+    initialTx?.tx_type === "income" || initialTx?.tx_type === "sip_goal" ? initialTx.tx_type : "expense"
   );
   const [category, setCategory] = useState(initialTx?.category ?? "Food & Dining");
   const [paymentMethod, setPaymentMethod] = useState(initialTx?.payment_method ?? "UPI");
@@ -72,7 +72,9 @@ export function TransactionModal({
     setMerchant(initialTx?.merchant ?? "");
     setDescription(initialTx?.description ?? "");
     setAmount(initialTx ? String(Math.abs(initialTx.amount)) : "");
-    setKind(initialTx?.tx_type ?? "expense");
+    setKind(
+      initialTx?.tx_type === "income" || initialTx?.tx_type === "sip_goal" ? initialTx.tx_type : "expense"
+    );
     setCategory(initialTx?.category ?? "Food & Dining");
     setPaymentMethod(initialTx?.payment_method ?? "UPI");
     setIsRecurring(initialTx?.is_recurring ?? false);
@@ -129,9 +131,11 @@ export function TransactionModal({
           description: description.trim() || merchant.trim(),
           amount: signedAmount,
           category: finalCat,
+          tx_type: initialTx.tx_type === "transfer" ? "transfer" : kind,
           payment_method: paymentMethod,
           is_recurring: isRecurring,
           split_status: splitStatus || null,
+          split_counterparty: splitPerson.trim() || null,
         });
       } else {
         await createTransaction({

@@ -11,7 +11,7 @@ PersonaType = Literal["student_500", "student_1000", "salaried", "custom"]
 class UserRegister(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     email: EmailStr
-    password: str = Field(..., min_length=4, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
     persona_type: PersonaType = "student_1000"
     monthly_income_target: float = Field(default=1000.0, ge=0)
 
@@ -61,6 +61,14 @@ class AccountCreate(AccountBase):
     pass
 
 
+class AccountUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    account_type: Literal["checking", "savings", "investment", "credit_card", "tax_vault"] | None = None
+    institution: str | None = Field(default=None, min_length=1, max_length=120)
+    currency: str | None = Field(default=None, min_length=3, max_length=8)
+    balance: float | None = None
+
+
 class AccountRead(AccountBase):
     id: int
     model_config = ConfigDict(from_attributes=True)
@@ -73,11 +81,12 @@ class TransactionBase(BaseModel):
     description: str = Field(default="", max_length=255)
     amount: float
     category: str = Field(..., min_length=1, max_length=64)
-    tx_type: Literal["income", "expense", "sip_goal"] = "expense"
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"] = "expense"
     payment_method: str = Field(default="UPI", max_length=32)
     is_recurring: bool = False
     split_status: Literal["owed_to_me", "i_owe", "settled"] | None = None
     split_counterparty: str | None = Field(default=None, max_length=80)
+    transfer_group_id: str | None = Field(default=None, max_length=64)
 
 
 class TransactionCreate(TransactionBase):
@@ -91,18 +100,35 @@ class TransactionUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=255)
     amount: float | None = None
     category: str | None = Field(default=None, min_length=1, max_length=64)
-    tx_type: Literal["income", "expense", "sip_goal"] | None = None
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"] | None = None
     payment_method: str | None = Field(default=None, max_length=32)
     is_recurring: bool | None = None
     split_status: Literal["owed_to_me", "i_owe", "settled"] | None = None
     split_counterparty: str | None = Field(default=None, max_length=80)
+    transfer_group_id: str | None = Field(default=None, max_length=64)
 
 
 class TransactionRead(TransactionBase):
     id: int
+    reference_id: str | None = None
     source: str
     account_name: str | None = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class TransferCreate(BaseModel):
+    from_account_id: int
+    to_account_id: int
+    amount: float = Field(..., gt=0)
+    tx_date: date
+    description: str = Field(default="Account transfer", max_length=255)
+    payment_method: str = Field(default="NEFT/IMPS", max_length=32)
+
+
+class TransferResponse(BaseModel):
+    transfer_group_id: str
+    outflow_transaction: TransactionRead
+    inflow_transaction: TransactionRead
 
 
 class TransactionPage(BaseModel):
@@ -148,8 +174,50 @@ class CSVPreviewResponse(BaseModel):
 class CSVImportResponse(BaseModel):
     imported_count: int
     skipped_count: int
+    duplicate_count: int = 0
     categories_assigned: dict[str, int]
     sample_transactions: list[TransactionRead]
+
+
+class StatementPreviewRow(BaseModel):
+    tx_date: date
+    merchant: str
+    description: str
+    amount: float
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"]
+    payment_method: str
+    predicted_category: str
+    confidence: float
+    prediction_method: str
+    reference_id: str | None = None
+    dedup_hash: str
+    is_duplicate: bool = False
+
+
+class StatementPreviewResponse(BaseModel):
+    detected_format: str
+    rows: list[StatementPreviewRow]
+    skipped_count: int
+    duplicate_count: int
+
+
+class StatementConfirmRow(BaseModel):
+    tx_date: date
+    merchant: str = Field(..., min_length=1, max_length=140)
+    description: str = Field(default="", max_length=255)
+    amount: float
+    category: str = Field(..., min_length=1, max_length=64)
+    tx_type: Literal["income", "expense", "sip_goal", "transfer"] = "expense"
+    payment_method: str = Field(default="UPI", max_length=32)
+    reference_id: str | None = Field(default=None, max_length=80)
+    dedup_hash: str | None = Field(default=None, max_length=64)
+    is_recurring: bool = False
+
+
+class StatementConfirmRequest(BaseModel):
+    account_id: int
+    skip_duplicates: bool = True
+    rows: list[StatementConfirmRow]
 
 
 # --- Budgets & Savings Goals (Module 6) ---
@@ -285,6 +353,7 @@ class DashboardKPIs(BaseModel):
     emergency_runway_months: float
     foir_pct: float
     monthly_sip_total: float
+    upcoming_bills_30d: float = 0.0
 
 
 class DashboardResponse(BaseModel):
@@ -309,6 +378,7 @@ class MLModelBenchmark(BaseModel):
     rmse: float
     r2_score: float
     is_selected: bool
+    status: Literal["benchmarked", "insufficient_history"] = "benchmarked"
 
 
 class CategoryForecastItem(BaseModel):
@@ -437,3 +507,193 @@ class AIChatResponse(BaseModel):
     answer: str
     suggested_questions: list[str]
     grounded_metrics: dict[str, str | float | int]
+
+
+# --- Recurring Bills, EMIs & Subscriptions (Phase 2) ---
+
+
+RecurringCadence = Literal["weekly", "monthly", "quarterly", "yearly"]
+RecurringStatus = Literal["active", "paused", "cancelled"]
+
+
+class RecurringRuleBase(BaseModel):
+    account_id: int
+    merchant: str = Field(..., min_length=1, max_length=140)
+    category: str = Field(..., min_length=1, max_length=64)
+    amount: float = Field(..., gt=0)
+    cadence: RecurringCadence = "monthly"
+    next_due_date: date
+    autopay_rail: str = Field(default="Auto-Debit", max_length=32)
+    is_emi: bool = False
+    status: RecurringStatus = "active"
+
+
+class RecurringRuleCreate(RecurringRuleBase):
+    pass
+
+
+class RecurringRuleUpdate(BaseModel):
+    account_id: int | None = None
+    merchant: str | None = Field(default=None, min_length=1, max_length=140)
+    category: str | None = Field(default=None, min_length=1, max_length=64)
+    amount: float | None = Field(default=None, gt=0)
+    cadence: RecurringCadence | None = None
+    next_due_date: date | None = None
+    autopay_rail: str | None = Field(default=None, max_length=32)
+    is_emi: bool | None = None
+    status: RecurringStatus | None = None
+
+
+class RecurringRuleRead(RecurringRuleBase):
+    id: int
+    account_name: str | None = None
+    days_until_due: int = 0
+    monthly_equivalent: float = 0.0
+    last_matched_tx_id: int | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RecurringSummaryResponse(BaseModel):
+    rules: list[RecurringRuleRead]
+    upcoming_30d_total: float
+    monthly_committed_total: float
+    emi_monthly_total: float
+    subscription_monthly_total: float
+
+
+# --- Wealth, SIP Holdings & Indian Tax Planner (Phase 3) ---
+
+
+AssetClass = Literal["equity_mf", "elss", "direct_equity", "ppf", "fd", "gold", "other"]
+
+
+class InvestmentHoldingBase(BaseModel):
+    account_id: int
+    name: str = Field(..., min_length=1, max_length=140)
+    symbol_or_scheme: str = Field(default="", max_length=64)
+    asset_class: AssetClass = "equity_mf"
+    units: float = Field(default=0.0, ge=0)
+    avg_buy_price: float = Field(default=0.0, ge=0)
+    current_price: float = Field(default=0.0, ge=0)
+    invested_amount: float = Field(..., ge=0)
+    current_value: float = Field(..., ge=0)
+    is_80c_eligible: bool = False
+
+
+class InvestmentHoldingCreate(InvestmentHoldingBase):
+    pass
+
+
+class InvestmentHoldingUpdate(BaseModel):
+    account_id: int | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=140)
+    symbol_or_scheme: str | None = Field(default=None, max_length=64)
+    asset_class: AssetClass | None = None
+    units: float | None = Field(default=None, ge=0)
+    avg_buy_price: float | None = Field(default=None, ge=0)
+    current_price: float | None = Field(default=None, ge=0)
+    invested_amount: float | None = Field(default=None, ge=0)
+    current_value: float | None = Field(default=None, ge=0)
+    is_80c_eligible: bool | None = None
+
+
+class InvestmentHoldingRead(InvestmentHoldingBase):
+    id: int
+    account_name: str | None = None
+    gain_amount: float = 0.0
+    gain_pct: float = 0.0
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SipPlanBase(BaseModel):
+    account_id: int
+    holding_id: int | None = None
+    fund_name: str = Field(..., min_length=1, max_length=140)
+    monthly_amount: float = Field(..., gt=0)
+    sip_day: int = Field(default=5, ge=1, le=28)
+    annual_step_up_pct: float = Field(default=10.0, ge=0, le=50)
+    is_80c_eligible: bool = False
+    status: Literal["active", "paused"] = "active"
+
+
+class SipPlanCreate(SipPlanBase):
+    pass
+
+
+class SipPlanUpdate(BaseModel):
+    account_id: int | None = None
+    holding_id: int | None = None
+    fund_name: str | None = Field(default=None, min_length=1, max_length=140)
+    monthly_amount: float | None = Field(default=None, gt=0)
+    sip_day: int | None = Field(default=None, ge=1, le=28)
+    annual_step_up_pct: float | None = Field(default=None, ge=0, le=50)
+    is_80c_eligible: bool | None = None
+    status: Literal["active", "paused"] | None = None
+
+
+class SipPlanRead(SipPlanBase):
+    id: int
+    account_name: str | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssetAllocationItem(BaseModel):
+    asset_class: str
+    invested_amount: float
+    current_value: float
+    share_pct: float
+
+
+class WealthSummaryResponse(BaseModel):
+    total_invested: float
+    total_current_value: float
+    unrealized_gain: float
+    unrealized_gain_pct: float
+    portfolio_xirr_pct: float | None = None
+    monthly_sip_commitment: float
+    holdings: list[InvestmentHoldingRead]
+    sips: list[SipPlanRead]
+    asset_allocation: list[AssetAllocationItem]
+
+
+class TaxProfileUpdate(BaseModel):
+    financial_year: str = Field(default="2026-27", max_length=16)
+    annual_gross_income: float = Field(..., ge=0)
+    regime_preference: Literal["auto", "new", "old"] = "auto"
+    hra_exemption: float = Field(default=0.0, ge=0)
+    section_80c_manual: float = Field(default=0.0, ge=0)
+    section_80ccd1b_nps: float = Field(default=0.0, ge=0)
+    section_80d_health: float = Field(default=0.0, ge=0)
+    home_loan_interest_24b: float = Field(default=0.0, ge=0)
+
+
+class TaxRegimeBreakdown(BaseModel):
+    regime: Literal["new", "old"]
+    gross_income: float
+    standard_deduction: float
+    total_deductions: float
+    taxable_income: float
+    base_tax: float
+    rebate_87a: float
+    cess_4pct: float
+    total_tax: float
+    effective_rate_pct: float
+
+
+class TaxSummaryResponse(BaseModel):
+    financial_year: str
+    annual_gross_income: float
+    regime_preference: Literal["auto", "new", "old"]
+    auto_80c_elss_ppf: float
+    manual_80c: float
+    total_80c_claimed: float
+    remaining_80c_headroom: float
+    section_80ccd1b_nps: float
+    section_80d_health: float
+    hra_exemption: float
+    home_loan_interest_24b: float
+    new_regime: TaxRegimeBreakdown
+    old_regime: TaxRegimeBreakdown
+    recommended_regime: Literal["new", "old"]
+    estimated_tax_savings: float
+    recommendations: list[str]

@@ -9,6 +9,7 @@ from app.models.finance import (
     BudgetGoal,
     NetWorthSnapshot,
     Prediction,
+    RecurringRule,
     Transaction,
     User,
 )
@@ -32,6 +33,7 @@ from app.services.ml.forecaster import (
     forecast_categories,
 )
 from app.services.ml.recommender import cluster_monthly_behaviors, generate_budget_recommendations
+from app.services.recurring import monthly_equivalent
 
 
 def _month_key(d: date) -> str:
@@ -62,6 +64,14 @@ def _is_student_user(user: User, monthly_income: float, accounts: list[Account])
     return (not has_credit_or_tax) and max(monthly_income, user.monthly_income_target) <= 15000.0
 
 
+def _is_consumption_expense(tx: Transaction) -> bool:
+    return tx.amount < 0 and tx.tx_type not in ("sip_goal", "transfer")
+
+
+def _is_real_income(tx: Transaction) -> bool:
+    return tx.amount >= 0 and tx.tx_type != "transfer"
+
+
 def compute_cash_flow_series(
     transactions: list[Transaction],
     months: int = 12,
@@ -75,9 +85,9 @@ def compute_cash_flow_series(
 
     for tx in transactions:
         m_key = _month_key(tx.tx_date)
-        if tx.amount >= 0:
+        if _is_real_income(tx):
             income_by_month[m_key] += tx.amount
-        elif tx.tx_type != "sip_goal":
+        elif _is_consumption_expense(tx):
             expense_by_month[m_key] += abs(tx.amount)
 
     series: list[CashFlowPoint] = []
@@ -117,12 +127,12 @@ def compute_weekly_trend(
         inc = sum(
             tx.amount
             for tx in transactions
-            if start_d <= tx.tx_date <= end_d and tx.amount >= 0
+            if start_d <= tx.tx_date <= end_d and _is_real_income(tx)
         )
         exp = sum(
             abs(tx.amount)
             for tx in transactions
-            if start_d <= tx.tx_date <= end_d and tx.amount < 0 and tx.tx_type != "sip_goal"
+            if start_d <= tx.tx_date <= end_d and _is_consumption_expense(tx)
         )
         points.append(
             WeeklyTrendPoint(
@@ -139,7 +149,7 @@ def compute_payment_rails(transactions: list[Transaction]) -> list[PaymentRailBr
     totals: dict[str, float] = defaultdict(float)
 
     for tx in transactions:
-        if tx.amount >= 0:
+        if tx.amount >= 0 or tx.tx_type == "transfer":
             continue
         rail = tx.payment_method or "UPI"
         counts[rail] += 1
@@ -163,6 +173,7 @@ def compute_category_breakdown(
     budget_map: dict[str, float],
     target_month: str | None = None,
     anchor: date | None = None,
+    allow_prev_month_fallback: bool = True,
 ) -> list[CategorySpend]:
     ref_date = anchor or date.today()
     current_month = target_month or _month_key(ref_date)
@@ -172,7 +183,7 @@ def compute_category_breakdown(
     prev_totals: dict[str, float] = defaultdict(float)
 
     for tx in transactions:
-        if tx.amount >= 0 or tx.tx_type == "sip_goal":
+        if not _is_consumption_expense(tx):
             continue
         m_key = _month_key(tx.tx_date)
         if m_key == current_month:
@@ -180,13 +191,13 @@ def compute_category_breakdown(
         elif m_key == prev_month:
             prev_totals[tx.category] += abs(tx.amount)
 
-    if not curr_totals and prev_totals:
+    if allow_prev_month_fallback and not curr_totals and prev_totals:
         current_month = prev_month
         prev_month = _shift_month_key(date(int(current_month[:4]), int(current_month[5:7]), 1), -1)
         curr_totals = prev_totals
         prev_totals = defaultdict(float)
         for tx in transactions:
-            if tx.amount < 0 and tx.tx_type != "sip_goal" and _month_key(tx.tx_date) == prev_month:
+            if _is_consumption_expense(tx) and _month_key(tx.tx_date) == prev_month:
                 prev_totals[tx.category] += abs(tx.amount)
 
     total_spend = sum(curr_totals.values()) or 1.0
@@ -209,7 +220,7 @@ def compute_category_breakdown(
 def detect_recurring_charges(transactions: list[Transaction]) -> list[RecurringCharge]:
     by_merchant: dict[str, list[Transaction]] = defaultdict(list)
     for tx in transactions:
-        if tx.amount < 0:
+        if tx.amount < 0 and tx.tx_type != "transfer":
             by_merchant[tx.merchant].append(tx)
 
     recurring: list[RecurringCharge] = []
@@ -342,8 +353,7 @@ def build_dashboard_data(
     curr_month_spend = sum(
         abs(tx.amount)
         for tx in transactions
-        if tx.amount < 0
-        and tx.tx_type != "sip_goal"
+        if _is_consumption_expense(tx)
         and tx.tx_date.year == today.year
         and tx.tx_date.month == today.month
     )
@@ -351,9 +361,23 @@ def build_dashboard_data(
     daily_safe_spend = round(remaining_for_month / days_remaining, 2)
 
     emergency_runway = round(liquid_balance / max(monthly_expenses, 1.0), 1)
-    fixed_obligations = sum(
-        c.amount for c in category_breakdown if c.category in ("Housing", "Utilities")
+    active_rules = list(
+        db.scalars(
+            select(RecurringRule).where(
+                RecurringRule.user_id == user.id,
+                RecurringRule.status == "active",
+            )
+        ).all()
     )
+    horizon_30d = today + timedelta(days=30)
+    upcoming_bills_30d = round(
+        sum(r.amount for r in active_rules if today <= r.next_due_date <= horizon_30d),
+        2,
+    )
+    emi_monthly = sum(monthly_equivalent(r.amount, r.cadence) for r in active_rules if r.is_emi)
+    housing_spend = sum(c.amount for c in category_breakdown if c.category == "Housing")
+    utilities_spend = sum(c.amount for c in category_breakdown if c.category == "Utilities")
+    fixed_obligations = housing_spend + (emi_monthly if emi_monthly > 0 else utilities_spend)
     foir_pct = round((fixed_obligations / max(monthly_income, 1.0)) * 100.0, 1) if monthly_income > 0 else 0.0
     monthly_sip = round(
         sum(
@@ -383,6 +407,7 @@ def build_dashboard_data(
         emergency_runway_months=emergency_runway,
         foir_pct=foir_pct,
         monthly_sip_total=monthly_sip,
+        upcoming_bills_30d=upcoming_bills_30d,
     )
 
     return DashboardResponse(

@@ -1,5 +1,6 @@
 import { clearAuthSession, getToken, setAuthSession } from "./auth";
 import type {
+  Account,
   AIChatMessage,
   AIChatResponse,
   AIInsightsResponse,
@@ -10,13 +11,20 @@ import type {
   CSVImportResponse,
   CSVPreviewResponse,
   DashboardResponse,
+  InvestmentHolding,
   MLInsightsResponse,
   PersonaType,
+  RecurringRule,
+  RecurringSummary,
   SavingsGoal,
+  SipPlan,
   SipSimulateResponse,
+  StatementPreviewResponse,
+  TaxSummary,
   Transaction,
   TransactionPage,
   User,
+  WealthSummary,
 } from "./types";
 
 const API_BASE =
@@ -112,6 +120,36 @@ export async function registerUser(payload: {
 
 export function fetchMe(): Promise<User> {
   return apiFetch<User>("/auth/me");
+}
+
+export function fetchAuthConfig(): Promise<{ enable_demo_mode: boolean }> {
+  return apiFetch<{ enable_demo_mode: boolean }>("/auth/config", undefined, false);
+}
+
+export function updateMyProfile(payload: Partial<{
+  name: string;
+  persona_type: PersonaType;
+  monthly_income_target: number;
+}>): Promise<User> {
+  return apiFetch<User>("/auth/me", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createAccount(payload: {
+  name: string;
+  account_type: Account["account_type"];
+  institution: string;
+  currency?: string;
+  balance: number;
+}): Promise<Account> {
+  return apiFetch<Account>("/accounts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ currency: "INR", ...payload }),
+  });
 }
 
 // --- Dashboard & ML ---
@@ -213,6 +251,46 @@ export function createTransaction(payload: {
   });
 }
 
+export function updateAccount(
+  accountId: number,
+  payload: Partial<{
+    name: string;
+    account_type: Account["account_type"];
+    institution: string;
+    currency: string;
+    balance: number;
+  }>
+): Promise<Account> {
+  return apiFetch<Account>(`/accounts/${accountId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAccount(accountId: number): Promise<void> {
+  return apiFetch<void>(`/accounts/${accountId}`, { method: "DELETE" });
+}
+
+export function createTransfer(payload: {
+  from_account_id: number;
+  to_account_id: number;
+  amount: number;
+  tx_date: string;
+  description?: string;
+  payment_method?: string;
+}): Promise<{
+  transfer_group_id: string;
+  outflow_transaction: Transaction;
+  inflow_transaction: Transaction;
+}> {
+  return apiFetch("/transfers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function updateTransaction(
   txId: number,
   payload: Partial<{
@@ -222,9 +300,11 @@ export function updateTransaction(
     description: string;
     amount: number;
     category: string;
+    tx_type: "income" | "expense" | "sip_goal" | "transfer";
     payment_method: string;
     is_recurring: boolean;
     split_status: "owed_to_me" | "i_owe" | "settled" | null;
+    split_counterparty: string | null;
   }>
 ): Promise<Transaction> {
   return apiFetch<Transaction>(`/transactions/${txId}`, {
@@ -257,6 +337,44 @@ export function importTransactionsCsv(
   return apiFetch<CSVImportResponse>("/transactions/import-csv", {
     method: "POST",
     body: form,
+  });
+}
+
+export function previewStatementImport(
+  accountId: number,
+  file: File,
+  pdfPassword?: string
+): Promise<StatementPreviewResponse> {
+  const form = new FormData();
+  form.append("account_id", String(accountId));
+  form.append("file", file);
+  if (pdfPassword) form.append("pdf_password", pdfPassword);
+  return apiFetch<StatementPreviewResponse>("/transactions/import/preview", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function confirmStatementImport(payload: {
+  account_id: number;
+  skip_duplicates: boolean;
+  rows: Array<{
+    tx_date: string;
+    merchant: string;
+    description: string;
+    amount: number;
+    category: string;
+    tx_type: "income" | "expense" | "sip_goal" | "transfer";
+    payment_method: string;
+    reference_id?: string | null;
+    dedup_hash?: string | null;
+    is_recurring?: boolean;
+  }>;
+}): Promise<CSVImportResponse> {
+  return apiFetch<CSVImportResponse>("/transactions/import/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
 }
 
@@ -359,4 +477,137 @@ export function resetDemoData(
     `/demo/reset${suffix}`,
     { method: "POST" }
   );
+}
+
+// --- Recurring Bills, EMIs & Subscriptions (Phase 2) ---
+
+export function fetchRecurringSummary(): Promise<RecurringSummary> {
+  return apiFetch<RecurringSummary>("/recurring");
+}
+
+export function createRecurringRule(payload: {
+  account_id: number;
+  merchant: string;
+  category: string;
+  amount: number;
+  cadence: RecurringRule["cadence"];
+  next_due_date: string;
+  autopay_rail: string;
+  is_emi: boolean;
+}): Promise<RecurringRule> {
+  return apiFetch<RecurringRule>("/recurring", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateRecurringRule(
+  ruleId: number,
+  payload: Partial<{
+    amount: number;
+    cadence: RecurringRule["cadence"];
+    next_due_date: string;
+    is_emi: boolean;
+    status: RecurringRule["status"];
+  }>
+): Promise<RecurringRule> {
+  return apiFetch<RecurringRule>(`/recurring/${ruleId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteRecurringRule(ruleId: number): Promise<void> {
+  return apiFetch<void>(`/recurring/${ruleId}`, { method: "DELETE" });
+}
+
+export function detectRecurringRules(): Promise<RecurringSummary> {
+  return apiFetch<RecurringSummary>("/recurring/detect", { method: "POST" });
+}
+
+export function markRecurringPaid(ruleId: number): Promise<RecurringRule> {
+  return apiFetch<RecurringRule>(`/recurring/${ruleId}/mark-paid`, { method: "POST" });
+}
+
+// --- Wealth, SIP Holdings & Tax Planner (Phase 3) ---
+
+export function fetchWealthSummary(): Promise<WealthSummary> {
+  return apiFetch<WealthSummary>("/wealth/summary");
+}
+
+export function createHolding(payload: {
+  account_id: number;
+  name: string;
+  symbol_or_scheme?: string;
+  asset_class: InvestmentHolding["asset_class"];
+  units?: number;
+  avg_buy_price?: number;
+  current_price?: number;
+  invested_amount: number;
+  current_value: number;
+  is_80c_eligible: boolean;
+}): Promise<InvestmentHolding> {
+  return apiFetch<InvestmentHolding>("/wealth/holdings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteHolding(holdingId: number): Promise<void> {
+  return apiFetch<void>(`/wealth/holdings/${holdingId}`, { method: "DELETE" });
+}
+
+export function createSipPlan(payload: {
+  account_id: number;
+  holding_id?: number | null;
+  fund_name: string;
+  monthly_amount: number;
+  sip_day: number;
+  annual_step_up_pct: number;
+  is_80c_eligible: boolean;
+}): Promise<SipPlan> {
+  return apiFetch<SipPlan>("/wealth/sips", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateSipPlan(
+  sipId: number,
+  payload: Partial<{ status: "active" | "paused"; monthly_amount: number }>
+): Promise<SipPlan> {
+  return apiFetch<SipPlan>(`/wealth/sips/${sipId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSipPlan(sipId: number): Promise<void> {
+  return apiFetch<void>(`/wealth/sips/${sipId}`, { method: "DELETE" });
+}
+
+export function fetchTaxSummary(financialYear = "2026-27"): Promise<TaxSummary> {
+  return apiFetch<TaxSummary>(`/tax/summary?financial_year=${encodeURIComponent(financialYear)}`);
+}
+
+export function saveTaxSummary(payload: {
+  financial_year: string;
+  annual_gross_income: number;
+  regime_preference: "auto" | "new" | "old";
+  hra_exemption: number;
+  section_80c_manual: number;
+  section_80ccd1b_nps: number;
+  section_80d_health: number;
+  home_loan_interest_24b: number;
+}): Promise<TaxSummary> {
+  return apiFetch<TaxSummary>("/tax/summary", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }

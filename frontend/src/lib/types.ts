@@ -31,11 +31,13 @@ export interface Transaction {
   description: string;
   amount: number;
   category: string;
-  tx_type: "income" | "expense" | "sip_goal";
+  tx_type: "income" | "expense" | "sip_goal" | "transfer";
   payment_method: string;
   is_recurring: boolean;
   split_status?: "owed_to_me" | "i_owe" | "settled" | null;
   split_counterparty?: string | null;
+  transfer_group_id?: string | null;
+  reference_id?: string | null;
   source: string;
   account_name?: string | null;
 }
@@ -73,8 +75,31 @@ export interface CSVPreviewResponse {
 export interface CSVImportResponse {
   imported_count: number;
   skipped_count: number;
+  duplicate_count?: number;
   categories_assigned: Record<string, number>;
   sample_transactions: Transaction[];
+}
+
+export interface StatementPreviewRow {
+  tx_date: string;
+  merchant: string;
+  description: string;
+  amount: number;
+  tx_type: "income" | "expense" | "sip_goal" | "transfer";
+  payment_method: string;
+  predicted_category: string;
+  confidence: number;
+  prediction_method: string;
+  reference_id?: string | null;
+  dedup_hash: string;
+  is_duplicate: boolean;
+}
+
+export interface StatementPreviewResponse {
+  detected_format: string;
+  rows: StatementPreviewRow[];
+  skipped_count: number;
+  duplicate_count: number;
 }
 
 export interface CashFlowPoint {
@@ -153,6 +178,7 @@ export interface DashboardKPIs {
   emergency_runway_months: number;
   foir_pct: number;
   monthly_sip_total: number;
+  upcoming_bills_30d?: number;
 }
 
 export interface DashboardResponse {
@@ -168,12 +194,38 @@ export interface DashboardResponse {
   accounts: Account[];
 }
 
+export interface RecurringRule {
+  id: number;
+  account_id: number;
+  merchant: string;
+  category: string;
+  amount: number;
+  cadence: "weekly" | "monthly" | "quarterly" | "yearly";
+  next_due_date: string;
+  autopay_rail: string;
+  is_emi: boolean;
+  status: "active" | "paused" | "cancelled";
+  account_name?: string | null;
+  days_until_due: number;
+  monthly_equivalent: number;
+  last_matched_tx_id?: number | null;
+}
+
+export interface RecurringSummary {
+  rules: RecurringRule[];
+  upcoming_30d_total: number;
+  monthly_committed_total: number;
+  emi_monthly_total: number;
+  subscription_monthly_total: number;
+}
+
 export interface MLModelBenchmark {
   model_name: string;
   mae: number;
   rmse: number;
   r2_score: number;
   is_selected: boolean;
+  status?: "benchmarked" | "insufficient_history";
 }
 
 export interface CategoryForecastItem {
@@ -308,4 +360,94 @@ export interface AIChatResponse {
   answer: string;
   suggested_questions: string[];
   grounded_metrics: Record<string, string | number>;
+}
+
+export type AssetClass =
+  | "equity_mf"
+  | "elss"
+  | "direct_equity"
+  | "ppf"
+  | "fd"
+  | "gold"
+  | "other";
+
+export interface InvestmentHolding {
+  id: number;
+  account_id: number;
+  name: string;
+  symbol_or_scheme: string;
+  asset_class: AssetClass;
+  units: number;
+  avg_buy_price: number;
+  current_price: number;
+  invested_amount: number;
+  current_value: number;
+  is_80c_eligible: boolean;
+  account_name?: string | null;
+  gain_amount: number;
+  gain_pct: number;
+}
+
+export interface SipPlan {
+  id: number;
+  account_id: number;
+  holding_id?: number | null;
+  fund_name: string;
+  monthly_amount: number;
+  sip_day: number;
+  annual_step_up_pct: number;
+  is_80c_eligible: boolean;
+  status: "active" | "paused";
+  account_name?: string | null;
+}
+
+export interface AssetAllocationItem {
+  asset_class: string;
+  invested_amount: number;
+  current_value: number;
+  share_pct: number;
+}
+
+export interface WealthSummary {
+  total_invested: number;
+  total_current_value: number;
+  unrealized_gain: number;
+  unrealized_gain_pct: number;
+  portfolio_xirr_pct: number | null;
+  monthly_sip_commitment: number;
+  holdings: InvestmentHolding[];
+  sips: SipPlan[];
+  asset_allocation: AssetAllocationItem[];
+}
+
+export interface TaxRegimeBreakdown {
+  regime: "new" | "old";
+  gross_income: number;
+  standard_deduction: number;
+  total_deductions: number;
+  taxable_income: number;
+  base_tax: number;
+  rebate_87a: number;
+  cess_4pct: number;
+  total_tax: number;
+  effective_rate_pct: number;
+}
+
+export interface TaxSummary {
+  financial_year: string;
+  annual_gross_income: number;
+  regime_preference: "auto" | "new" | "old";
+  auto_80c_elss_ppf: number;
+  manual_80c: number;
+  total_80c_claimed: number;
+  remaining_80c_headroom: number;
+  section_80ccd1b_nps: number;
+  section_80d_health: number;
+  hra_exemption: number;
+  home_loan_interest_24b: number;
+  new_regime: TaxRegimeBreakdown;
+  old_regime: TaxRegimeBreakdown;
+  recommended_regime: "new" | "old";
+  estimated_tax_savings: number;
+  recommendations: string[];
 }

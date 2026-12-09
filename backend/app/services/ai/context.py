@@ -1,10 +1,17 @@
 from typing import Any
-from app.schemas.finance import DashboardResponse, MLInsightsResponse
+from app.schemas.finance import (
+    DashboardResponse,
+    MLInsightsResponse,
+    TaxSummaryResponse,
+    WealthSummaryResponse,
+)
 
 
 def build_grounded_context(
     dashboard: DashboardResponse,
     ml_insights: MLInsightsResponse | None = None,
+    wealth: WealthSummaryResponse | None = None,
+    tax: TaxSummaryResponse | None = None,
 ) -> dict[str, Any]:
     """Assemble compact, verified financial + ML metrics for AI grounding."""
     kpis = dashboard.kpis
@@ -78,6 +85,26 @@ def build_grounded_context(
             "budget_recommendations": [
                 r.model_dump() for r in ml_insights.budget_recommendations[:3]
             ],
+        }
+
+    if wealth is not None:
+        ctx["wealth"] = {
+            "total_invested": wealth.total_invested,
+            "total_current_value": wealth.total_current_value,
+            "unrealized_gain": wealth.unrealized_gain,
+            "portfolio_xirr_pct": wealth.portfolio_xirr_pct,
+            "monthly_sip_commitment": wealth.monthly_sip_commitment,
+        }
+
+    if tax is not None:
+        ctx["tax"] = {
+            "financial_year": tax.financial_year,
+            "recommended_regime": tax.recommended_regime,
+            "new_regime_tax": tax.new_regime.total_tax,
+            "old_regime_tax": tax.old_regime.total_tax,
+            "estimated_tax_savings": tax.estimated_tax_savings,
+            "total_80c_claimed": tax.total_80c_claimed,
+            "remaining_80c_headroom": tax.remaining_80c_headroom,
         }
 
     return ctx

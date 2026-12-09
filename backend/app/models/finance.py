@@ -82,13 +82,16 @@ class Transaction(Base):
     category: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     tx_type: Mapped[str] = mapped_column(
         String(24), default="expense", nullable=False
-    )  # income | expense | sip_goal
+    )  # income | expense | sip_goal | transfer
     payment_method: Mapped[str] = mapped_column(
         String(32), default="UPI", nullable=False
     )  # UPI | UPI Lite | Cash | Credit Card | Debit Card | NEFT/IMPS | Auto-Debit
     is_recurring: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     split_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
     split_counterparty: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    transfer_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    reference_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    dedup_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     source: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -188,6 +191,116 @@ class Alert(Base):
         String(24), default="open", nullable=False
     )  # open | legitimate | dismissed
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class RecurringRule(Base):
+    """Tracked recurring bill, EMI, SIP, or subscription with cadence and next due date."""
+
+    __tablename__ = "recurring_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    merchant: Mapped[str] = mapped_column(String(140), nullable=False)
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    cadence: Mapped[str] = mapped_column(
+        String(24), default="monthly", nullable=False
+    )  # weekly | monthly | quarterly | yearly
+    next_due_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    autopay_rail: Mapped[str] = mapped_column(String(32), default="Auto-Debit", nullable=False)
+    is_emi: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="active", nullable=False
+    )  # active | paused | cancelled
+    last_matched_tx_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class InvestmentHolding(Base):
+    """Investment holding (Mutual Fund, ELSS, Equity, PPF, FD, Gold) isolated per user."""
+
+    __tablename__ = "investment_holdings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(140), nullable=False)
+    symbol_or_scheme: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    asset_class: Mapped[str] = mapped_column(
+        String(32), default="equity_mf", nullable=False
+    )  # equity_mf | elss | direct_equity | ppf | fd | gold | other
+    units: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    avg_buy_price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    current_price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    invested_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    current_value: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    is_80c_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class SipPlan(Base):
+    """Recurring Systematic Investment Plan (SIP) schedule."""
+
+    __tablename__ = "sip_plans"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    holding_id: Mapped[int | None] = mapped_column(
+        ForeignKey("investment_holdings.id", ondelete="SET NULL"), nullable=True
+    )
+    fund_name: Mapped[str] = mapped_column(String(140), nullable=False)
+    monthly_amount: Mapped[float] = mapped_column(Float, nullable=False)
+    sip_day: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    annual_step_up_pct: Mapped[float] = mapped_column(Float, default=10.0, nullable=False)
+    is_80c_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)  # active | paused
+
+
+class TaxProfile(Base):
+    """Indian Financial Year tax planning profile isolated per user."""
+
+    __tablename__ = "tax_profiles"
+    __table_args__ = (UniqueConstraint("user_id", "financial_year", name="uq_user_tax_fy"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    financial_year: Mapped[str] = mapped_column(String(16), default="2026-27", nullable=False)
+    annual_gross_income: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    regime_preference: Mapped[str] = mapped_column(String(16), default="auto", nullable=False)
+    hra_exemption: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    section_80c_manual: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    section_80ccd1b_nps: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    section_80d_health: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    home_loan_interest_24b: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,

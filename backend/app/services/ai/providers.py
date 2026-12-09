@@ -9,6 +9,8 @@ from app.schemas.finance import (
     AIInsightsResponse,
     DashboardResponse,
     MLInsightsResponse,
+    TaxSummaryResponse,
+    WealthSummaryResponse,
 )
 from app.services.ai.context import build_grounded_context
 
@@ -23,8 +25,8 @@ STUDENT_QUESTIONS = [
 
 EARNER_QUESTIONS = [
     "Where is most of my money going this month?",
-    "Which categories are over budget or unusual?",
-    "How much am I spending on UPI micro-leaks & subscriptions?",
+    "Which tax regime saves me more (Old vs New) and what is my 80C status?",
+    "What is my SIP portfolio XIRR and unrealized gain?",
     "What is next month's ML expense forecast and savings outlook?",
 ]
 
@@ -55,6 +57,8 @@ class BaseAIProvider(Protocol):
         self,
         dashboard: DashboardResponse,
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIInsightsResponse: ...
 
     def answer_question(
@@ -63,6 +67,8 @@ class BaseAIProvider(Protocol):
         dashboard: DashboardResponse,
         history: list[AIChatMessage],
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIChatResponse: ...
 
 
@@ -75,9 +81,11 @@ class DemoAIProvider:
         self,
         dashboard: DashboardResponse,
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIInsightsResponse:
         kpis = dashboard.kpis
-        ctx = build_grounded_context(dashboard, ml_insights)
+        ctx = build_grounded_context(dashboard, ml_insights, wealth=wealth, tax=tax)
         insights: list[AIInsightItem] = []
 
         # 1. Persona-specific runway or savings health
@@ -186,13 +194,31 @@ class DemoAIProvider:
         dashboard: DashboardResponse,
         history: list[AIChatMessage],
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIChatResponse:
         q = question.lower()
         kpis = dashboard.kpis
-        ctx = build_grounded_context(dashboard, ml_insights)
+        ctx = build_grounded_context(dashboard, ml_insights, wealth=wealth, tax=tax)
         suggestions = STUDENT_QUESTIONS if kpis.is_student_mode else EARNER_QUESTIONS
 
-        if any(w in q for w in ("day", "daily", "safe", "pocket", "run out", "deplet")):
+        if tax and any(w in q for w in ("tax", "80c", "regime", "elss", "nps", "deduction")):
+            answer = (
+                f"For **FY {tax.financial_year}**, the **{tax.recommended_regime.upper()} Regime** is better, "
+                f"saving **{_format_inr(tax.estimated_tax_savings)}/yr** "
+                f"(New: {_format_inr(tax.new_regime.total_tax)} vs Old: {_format_inr(tax.old_regime.total_tax)}). "
+                f"Section 80C claimed: **{_format_inr(tax.total_80c_claimed)}** "
+                f"({_format_inr(tax.remaining_80c_headroom)} headroom left)."
+            )
+        elif wealth and any(w in q for w in ("xirr", "sip", "holding", "portfolio", "invest", "wealth")):
+            xirr_txt = f"{wealth.portfolio_xirr_pct:.1f}% XIRR" if wealth.portfolio_xirr_pct is not None else "tracking returns"
+            answer = (
+                f"Your investment portfolio stands at **{_format_inr(wealth.total_current_value)}** "
+                f"against **{_format_inr(wealth.total_invested)}** invested "
+                f"(**{_format_inr(wealth.unrealized_gain)}** gain, {xirr_txt}), with active SIPs of "
+                f"**{_format_inr(wealth.monthly_sip_commitment)}/mo**."
+            )
+        elif any(w in q for w in ("day", "daily", "safe", "pocket", "run out", "deplet")):
             dep_str = (
                 f"At your current pace, your balance risks depleting around day {kpis.projected_depletion_day}."
                 if kpis.projected_depletion_day
@@ -296,8 +322,10 @@ class GeminiAIProvider:
         self,
         dashboard: DashboardResponse,
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIInsightsResponse:
-        ctx = build_grounded_context(dashboard, ml_insights)
+        ctx = build_grounded_context(dashboard, ml_insights, wealth=wealth, tax=tax)
         prompt = (
             "You are FinSight AI for Indian personal finance (INR / ₹). "
             "Adapt tone to the user's persona (`student_allowance` vs `salaried_earner`). "
@@ -317,7 +345,7 @@ class GeminiAIProvider:
                 insights=items,
             )
         except Exception:
-            return self._fallback.generate_insights(dashboard, ml_insights)
+            return self._fallback.generate_insights(dashboard, ml_insights, wealth=wealth, tax=tax)
 
     def answer_question(
         self,
@@ -325,8 +353,10 @@ class GeminiAIProvider:
         dashboard: DashboardResponse,
         history: list[AIChatMessage],
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIChatResponse:
-        ctx = build_grounded_context(dashboard, ml_insights)
+        ctx = build_grounded_context(dashboard, ml_insights, wealth=wealth, tax=tax)
         kpis = dashboard.kpis
         suggestions = STUDENT_QUESTIONS if kpis.is_student_mode else EARNER_QUESTIONS
         history_text = "\n".join(f"{m.role.upper()}: {m.content}" for m in history[-4:])
@@ -352,7 +382,7 @@ class GeminiAIProvider:
                 },
             )
         except Exception:
-            return self._fallback.answer_question(question, dashboard, history, ml_insights)
+            return self._fallback.answer_question(question, dashboard, history, ml_insights, wealth=wealth, tax=tax)
 
 
 class OpenAIProvider:
@@ -381,8 +411,10 @@ class OpenAIProvider:
         self,
         dashboard: DashboardResponse,
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIInsightsResponse:
-        ctx = build_grounded_context(dashboard, ml_insights)
+        ctx = build_grounded_context(dashboard, ml_insights, wealth=wealth, tax=tax)
         system = (
             "You are FinSight AI for Indian personal finance (INR / ₹). Output strictly JSON with keys "
             "`summary` and `insights` (3-4 items with `id`, `severity`, `title`, `detail`, `metric`)."
@@ -398,7 +430,7 @@ class OpenAIProvider:
                 insights=items,
             )
         except Exception:
-            return self._fallback.generate_insights(dashboard, ml_insights)
+            return self._fallback.generate_insights(dashboard, ml_insights, wealth=wealth, tax=tax)
 
     def answer_question(
         self,
@@ -406,8 +438,10 @@ class OpenAIProvider:
         dashboard: DashboardResponse,
         history: list[AIChatMessage],
         ml_insights: MLInsightsResponse | None = None,
+        wealth: WealthSummaryResponse | None = None,
+        tax: TaxSummaryResponse | None = None,
     ) -> AIChatResponse:
-        ctx = build_grounded_context(dashboard, ml_insights)
+        ctx = build_grounded_context(dashboard, ml_insights, wealth=wealth, tax=tax)
         kpis = dashboard.kpis
         suggestions = STUDENT_QUESTIONS if kpis.is_student_mode else EARNER_QUESTIONS
         system = (
@@ -433,7 +467,7 @@ class OpenAIProvider:
                 },
             )
         except Exception:
-            return self._fallback.answer_question(question, dashboard, history, ml_insights)
+            return self._fallback.answer_question(question, dashboard, history, ml_insights, wealth=wealth, tax=tax)
 
 
 def resolve_ai_provider() -> BaseAIProvider:

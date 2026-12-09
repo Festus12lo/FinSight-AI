@@ -64,10 +64,12 @@ export function MlDiagnosticsModal({ open, onClose, ml }: MlDiagnosticsModalProp
                       {formatCurrencyExact(b.rmse)}
                     </td>
                     <td className="p-3 text-right text-secondary">
-                      {b.r2_score.toFixed(2)}
+                      {b.status === "insufficient_history" ? "N/A" : b.r2_score.toFixed(2)}
                     </td>
                     <td className="p-3 text-right">
-                      {b.is_selected ? (
+                      {b.status === "insufficient_history" ? (
+                        <span className="text-outline">Short history</span>
+                      ) : b.is_selected ? (
                         <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
                           Selected Winner
                         </span>

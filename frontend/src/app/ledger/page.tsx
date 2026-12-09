@@ -120,7 +120,7 @@ export default function LedgerPage() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-surface-container-low px-3 py-1.5 text-on-surface transition hover:border-secondary/50"
               >
                 <Upload className="h-3.5 w-3.5 text-secondary" />
-                ML Import CSV
+                Import CSV / PDF
               </button>
               <button
                 type="button"

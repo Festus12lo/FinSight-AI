@@ -330,6 +330,11 @@ export default function OverviewPage() {
                   {ml?.upi_micro_leaks.tx_count ?? 0} small orders (
                   {ml?.upi_micro_leaks.pct_of_monthly_inflow ?? 0}% of inflow)
                 </p>
+                {(kpis.upcoming_bills_30d ?? 0) > 0 && (
+                  <p className="mt-2 border-t border-white/[0.06] pt-2 font-mono text-[11px] text-secondary">
+                    Upcoming bills (30d): {formatCurrencyExact(kpis.upcoming_bills_30d ?? 0)}
+                  </p>
+                )}
               </div>
 
               <div className="rounded-2xl border border-white/[0.07] bg-surface-container-low/80 p-5">

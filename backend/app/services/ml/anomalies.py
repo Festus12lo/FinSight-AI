@@ -15,7 +15,7 @@ def sync_and_detect_anomalies(
     transactions: list[Transaction],
 ) -> list[AlertRead]:
     """Run scale-invariant IsolationForest + MAD Z-score to detect unusual spends and persist Alerts."""
-    expenses = [tx for tx in transactions if tx.amount < 0 and tx.tx_type != "sip_goal"]
+    expenses = [tx for tx in transactions if tx.amount < 0 and tx.tx_type not in ("sip_goal", "transfer")]
     existing_alerts = {
         a.transaction_id: a
         for a in db.scalars(select(Alert).where(Alert.user_id == user.id)).all()
@@ -138,7 +138,7 @@ def compute_upi_micro_leaks(
         tx
         for tx in transactions
         if tx.amount < 0
-        and tx.tx_type != "sip_goal"
+        and tx.tx_type not in ("sip_goal", "transfer")
         and tx.payment_method in ("UPI", "UPI Lite", "Cash")
         and abs(tx.amount) <= threshold
         and f"{tx.tx_date.year:04d}-{tx.tx_date.month:02d}" == target_month
@@ -147,7 +147,7 @@ def compute_upi_micro_leaks(
     # Fallback to latest available complete month if current month just started
     if not micro_txs and transactions:
         latest_months = sorted(
-            {f"{tx.tx_date.year:04d}-{tx.tx_date.month:02d}" for tx in transactions if tx.amount < 0},
+            {f"{tx.tx_date.year:04d}-{tx.tx_date.month:02d}" for tx in transactions if tx.amount < 0 and tx.tx_type not in ("sip_goal", "transfer")},
             reverse=True,
         )
         for m in latest_months:
@@ -155,7 +155,7 @@ def compute_upi_micro_leaks(
                 tx
                 for tx in transactions
                 if tx.amount < 0
-                and tx.tx_type != "sip_goal"
+                and tx.tx_type not in ("sip_goal", "transfer")
                 and tx.payment_method in ("UPI", "UPI Lite", "Cash")
                 and abs(tx.amount) <= threshold
                 and f"{tx.tx_date.year:04d}-{tx.tx_date.month:02d}" == m
