@@ -178,6 +178,7 @@ export interface DashboardKPIs {
   emergency_runway_months: number;
   foir_pct: number;
   monthly_sip_total: number;
+  upcoming_bills_30d?: number;
 }
 
 export interface DashboardResponse {
@@ -191,6 +192,31 @@ export interface DashboardResponse {
   payment_rails: PaymentRailBreakdown[];
   recurring_charges: RecurringCharge[];
   accounts: Account[];
+}
+
+export interface RecurringRule {
+  id: number;
+  account_id: number;
+  merchant: string;
+  category: string;
+  amount: number;
+  cadence: "weekly" | "monthly" | "quarterly" | "yearly";
+  next_due_date: string;
+  autopay_rail: string;
+  is_emi: boolean;
+  status: "active" | "paused" | "cancelled";
+  account_name?: string | null;
+  days_until_due: number;
+  monthly_equivalent: number;
+  last_matched_tx_id?: number | null;
+}
+
+export interface RecurringSummary {
+  rules: RecurringRule[];
+  upcoming_30d_total: number;
+  monthly_committed_total: number;
+  emi_monthly_total: number;
+  subscription_monthly_total: number;
 }
 
 export interface MLModelBenchmark {

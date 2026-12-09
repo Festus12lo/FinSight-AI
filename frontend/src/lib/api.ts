@@ -13,6 +13,8 @@ import type {
   DashboardResponse,
   MLInsightsResponse,
   PersonaType,
+  RecurringRule,
+  RecurringSummary,
   SavingsGoal,
   SipSimulateResponse,
   StatementPreviewResponse,
@@ -441,4 +443,56 @@ export function resetDemoData(
     `/demo/reset${suffix}`,
     { method: "POST" }
   );
+}
+
+// --- Recurring Bills, EMIs & Subscriptions (Phase 2) ---
+
+export function fetchRecurringSummary(): Promise<RecurringSummary> {
+  return apiFetch<RecurringSummary>("/recurring");
+}
+
+export function createRecurringRule(payload: {
+  account_id: number;
+  merchant: string;
+  category: string;
+  amount: number;
+  cadence: RecurringRule["cadence"];
+  next_due_date: string;
+  autopay_rail: string;
+  is_emi: boolean;
+}): Promise<RecurringRule> {
+  return apiFetch<RecurringRule>("/recurring", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateRecurringRule(
+  ruleId: number,
+  payload: Partial<{
+    amount: number;
+    cadence: RecurringRule["cadence"];
+    next_due_date: string;
+    is_emi: boolean;
+    status: RecurringRule["status"];
+  }>
+): Promise<RecurringRule> {
+  return apiFetch<RecurringRule>(`/recurring/${ruleId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteRecurringRule(ruleId: number): Promise<void> {
+  return apiFetch<void>(`/recurring/${ruleId}`, { method: "DELETE" });
+}
+
+export function detectRecurringRules(): Promise<RecurringSummary> {
+  return apiFetch<RecurringSummary>("/recurring/detect", { method: "POST" });
+}
+
+export function markRecurringPaid(ruleId: number): Promise<RecurringRule> {
+  return apiFetch<RecurringRule>(`/recurring/${ruleId}/mark-paid`, { method: "POST" });
 }

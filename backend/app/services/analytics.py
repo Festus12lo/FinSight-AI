@@ -9,6 +9,7 @@ from app.models.finance import (
     BudgetGoal,
     NetWorthSnapshot,
     Prediction,
+    RecurringRule,
     Transaction,
     User,
 )
@@ -32,6 +33,7 @@ from app.services.ml.forecaster import (
     forecast_categories,
 )
 from app.services.ml.recommender import cluster_monthly_behaviors, generate_budget_recommendations
+from app.services.recurring import monthly_equivalent
 
 
 def _month_key(d: date) -> str:
@@ -359,9 +361,23 @@ def build_dashboard_data(
     daily_safe_spend = round(remaining_for_month / days_remaining, 2)
 
     emergency_runway = round(liquid_balance / max(monthly_expenses, 1.0), 1)
-    fixed_obligations = sum(
-        c.amount for c in category_breakdown if c.category in ("Housing", "Utilities")
+    active_rules = list(
+        db.scalars(
+            select(RecurringRule).where(
+                RecurringRule.user_id == user.id,
+                RecurringRule.status == "active",
+            )
+        ).all()
     )
+    horizon_30d = today + timedelta(days=30)
+    upcoming_bills_30d = round(
+        sum(r.amount for r in active_rules if today <= r.next_due_date <= horizon_30d),
+        2,
+    )
+    emi_monthly = sum(monthly_equivalent(r.amount, r.cadence) for r in active_rules if r.is_emi)
+    housing_spend = sum(c.amount for c in category_breakdown if c.category == "Housing")
+    utilities_spend = sum(c.amount for c in category_breakdown if c.category == "Utilities")
+    fixed_obligations = housing_spend + (emi_monthly if emi_monthly > 0 else utilities_spend)
     foir_pct = round((fixed_obligations / max(monthly_income, 1.0)) * 100.0, 1) if monthly_income > 0 else 0.0
     monthly_sip = round(
         sum(
@@ -391,6 +407,7 @@ def build_dashboard_data(
         emergency_runway_months=emergency_runway,
         foir_pct=foir_pct,
         monthly_sip_total=monthly_sip,
+        upcoming_bills_30d=upcoming_bills_30d,
     )
 
     return DashboardResponse(

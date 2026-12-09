@@ -12,10 +12,12 @@ from app.models.finance import (
     Category,
     NetWorthSnapshot,
     Prediction,
+    RecurringRule,
     SavingsGoal,
     Transaction,
     User,
 )
+from app.services.recurring import detect_and_sync_recurring_rules
 
 DEMO_USERS = {
     "student_1000": {
@@ -74,6 +76,7 @@ def ensure_categories(db: Session) -> None:
 def _clear_user_data(db: Session, user_id: int) -> None:
     db.execute(delete(Alert).where(Alert.user_id == user_id))
     db.execute(delete(Prediction).where(Prediction.user_id == user_id))
+    db.execute(delete(RecurringRule).where(RecurringRule.user_id == user_id))
     db.execute(delete(Transaction).where(Transaction.user_id == user_id))
     db.execute(delete(NetWorthSnapshot).where(NetWorthSnapshot.user_id == user_id))
     db.execute(delete(BudgetGoal).where(BudgetGoal.user_id == user_id))
@@ -292,6 +295,7 @@ def _seed_student_profile(db: Session, user: User, allowance: float) -> None:
 
     db.add_all(txs)
     db.commit()
+    detect_and_sync_recurring_rules(db, user, anchor=today)
 
 
 def _seed_salaried_profile(db: Session, user: User) -> None:
@@ -534,6 +538,7 @@ def _seed_salaried_profile(db: Session, user: User) -> None:
 
     db.add_all(txs)
     db.commit()
+    detect_and_sync_recurring_rules(db, user, anchor=today)
 
 
 def seed_user_portfolio(db: Session, user: User, profile: str, force: bool = False) -> None:

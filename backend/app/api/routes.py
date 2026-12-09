@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.finance import Account, Alert, BudgetGoal, SavingsGoal, Transaction, User
+from app.models.finance import Account, Alert, BudgetGoal, RecurringRule, SavingsGoal, Transaction, User
 from app.schemas.finance import (
     AccountCreate,
     AccountRead,
@@ -24,6 +24,10 @@ from app.schemas.finance import (
     CSVPreviewResponse,
     DashboardResponse,
     MLInsightsResponse,
+    RecurringRuleCreate,
+    RecurringRuleRead,
+    RecurringRuleUpdate,
+    RecurringSummaryResponse,
     SavingsGoalCreate,
     SavingsGoalRead,
     SavingsGoalUpdate,
@@ -54,6 +58,12 @@ from app.services.importer import (
 from app.services.statement_parser import MAX_UPLOAD_BYTES
 from app.services.ml.categorizer import predict_category
 from app.services.ml.recommender import generate_budget_recommendations, simulate_sip_monte_carlo
+from app.services.recurring import (
+    build_recurring_summary,
+    detect_and_sync_recurring_rules,
+    mark_recurring_paid,
+    to_recurring_read,
+)
 from app.services.reports import generate_csv_report, generate_pdf_report
 from app.services.seeder import DEMO_USERS, seed_user_portfolio
 
@@ -704,6 +714,105 @@ def delete_goal(
     db.delete(goal)
     db.commit()
     return Response(status_code=204)
+
+
+# --- Recurring Bills, EMIs & Subscriptions (Phase 2) ---
+
+
+@router.get("/recurring", response_model=RecurringSummaryResponse)
+def list_recurring_rules(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RecurringSummaryResponse:
+    return build_recurring_summary(db=db, user=current_user)
+
+
+@router.post("/recurring", response_model=RecurringRuleRead, status_code=201)
+def create_recurring_rule(
+    payload: RecurringRuleCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RecurringRuleRead:
+    account = db.scalar(
+        select(Account).where(Account.id == payload.account_id, Account.user_id == current_user.id)
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    rule = RecurringRule(**payload.model_dump(), user_id=current_user.id)
+    db.add(rule)
+    db.commit()
+    db.refresh(rule)
+    return to_recurring_read(rule, account.name)
+
+
+@router.patch("/recurring/{rule_id}", response_model=RecurringRuleRead)
+def update_recurring_rule(
+    rule_id: int,
+    payload: RecurringRuleUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RecurringRuleRead:
+    rule = db.scalar(
+        select(RecurringRule).where(RecurringRule.id == rule_id, RecurringRule.user_id == current_user.id)
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail="Recurring rule not found")
+
+    updates = payload.model_dump(exclude_unset=True)
+    if "account_id" in updates:
+        target_acc = db.scalar(
+            select(Account).where(Account.id == updates["account_id"], Account.user_id == current_user.id)
+        )
+        if not target_acc:
+            raise HTTPException(status_code=404, detail="Account not found")
+
+    for field, val in updates.items():
+        setattr(rule, field, val)
+    db.commit()
+    db.refresh(rule)
+    acc = db.get(Account, rule.account_id)
+    return to_recurring_read(rule, acc.name if acc else None)
+
+
+@router.delete("/recurring/{rule_id}", status_code=204)
+def delete_recurring_rule(
+    rule_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    rule = db.scalar(
+        select(RecurringRule).where(RecurringRule.id == rule_id, RecurringRule.user_id == current_user.id)
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail="Recurring rule not found")
+    db.delete(rule)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/recurring/detect", response_model=RecurringSummaryResponse)
+def detect_recurring_rules(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RecurringSummaryResponse:
+    detect_and_sync_recurring_rules(db=db, user=current_user)
+    return build_recurring_summary(db=db, user=current_user)
+
+
+@router.post("/recurring/{rule_id}/mark-paid", response_model=RecurringRuleRead)
+def mark_recurring_rule_paid(
+    rule_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RecurringRuleRead:
+    rule = db.scalar(
+        select(RecurringRule).where(RecurringRule.id == rule_id, RecurringRule.user_id == current_user.id)
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail="Recurring rule not found")
+    updated_rule, _ = mark_recurring_paid(db=db, user=current_user, rule=rule)
+    acc = db.get(Account, updated_rule.account_id)
+    return to_recurring_read(updated_rule, acc.name if acc else None)
 
 
 # --- Financial Reports (Module 8) ---

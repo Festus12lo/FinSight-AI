@@ -140,3 +140,52 @@ def test_phase1_pdf_statement_parse_password_and_dedup():
     assert imp2.status_code == 200
     assert imp2.json()["imported_count"] == 0
     assert imp2.json()["duplicate_count"] == 3
+
+
+def test_phase2_recurring_bills_emis_and_foir():
+    client = _setup_client()
+    token = client.post("/api/v1/auth/demo-login", json={"profile": "salaried"}).json()["access_token"]
+    headers = _auth_header(token)
+
+    # Salaried demo seeder auto-detects recurring rules
+    summary = client.get("/api/v1/recurring", headers=headers)
+    assert summary.status_code == 200
+    assert len(summary.json()["rules"]) >= 4
+    assert summary.json()["monthly_committed_total"] > 0
+
+    acc = client.get("/api/v1/accounts", headers=headers).json()[0]
+    start_bal = acc["balance"]
+
+    # Create an EMI rule and confirm FOIR increases
+    base_foir = client.get("/api/v1/dashboard", headers=headers).json()["kpis"]["foir_pct"]
+    emi = client.post(
+        "/api/v1/recurring",
+        headers=headers,
+        json={
+            "account_id": acc["id"],
+            "merchant": "HDFC Home Loan EMI",
+            "category": "Housing",
+            "amount": 25000.0,
+            "cadence": "monthly",
+            "next_due_date": "2026-12-15",
+            "autopay_rail": "Auto-Debit",
+            "is_emi": True,
+        },
+    )
+    assert emi.status_code == 201
+    emi_id = emi.json()["id"]
+
+    new_foir = client.get("/api/v1/dashboard", headers=headers).json()["kpis"]["foir_pct"]
+    assert new_foir > base_foir
+
+    # Mark paid deducts account balance and advances due date to 2027-01-15
+    paid = client.post(f"/api/v1/recurring/{emi_id}/mark-paid", headers=headers)
+    assert paid.status_code == 200
+    assert paid.json()["next_due_date"] == "2027-01-15"
+    assert client.get("/api/v1/accounts", headers=headers).json()[0]["balance"] == round(start_bal - 25000.0, 2)
+
+    # Pause & delete
+    paused = client.patch(f"/api/v1/recurring/{emi_id}", headers=headers, json={"status": "paused"})
+    assert paused.status_code == 200
+    assert paused.json()["status"] == "paused"
+    assert client.delete(f"/api/v1/recurring/{emi_id}", headers=headers).status_code == 204

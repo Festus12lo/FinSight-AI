@@ -195,3 +195,35 @@ class Alert(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class RecurringRule(Base):
+    """Tracked recurring bill, EMI, SIP, or subscription with cadence and next due date."""
+
+    __tablename__ = "recurring_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    merchant: Mapped[str] = mapped_column(String(140), nullable=False)
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    cadence: Mapped[str] = mapped_column(
+        String(24), default="monthly", nullable=False
+    )  # weekly | monthly | quarterly | yearly
+    next_due_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    autopay_rail: Mapped[str] = mapped_column(String(32), default="Auto-Debit", nullable=False)
+    is_emi: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="active", nullable=False
+    )  # active | paused | cancelled
+    last_matched_tx_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )

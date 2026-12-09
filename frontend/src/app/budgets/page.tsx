@@ -2,23 +2,29 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { FileText, Plus, Sparkles, Target, Trash2 } from "lucide-react";
+import { CalendarClock, CheckCircle2, FileText, PauseCircle, PlayCircle, Plus, RefreshCw, Sparkles, Target, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
   BudgetRecsModal,
   EditBudgetModal,
   GoalSimulatorModal,
 } from "@/components/popups/BudgetGoalModals";
+import { RecurringModal } from "@/components/popups/RecurringModal";
 import { ReportExportModal } from "@/components/popups/ReportExportModal";
 import { TransactionModal } from "@/components/popups/TransactionModal";
 import {
   deleteGoal,
+  deleteRecurringRule,
+  detectRecurringRules,
   fetchAIInsights,
   fetchBudgets,
   fetchDashboard,
   fetchGoals,
   fetchMLInsights,
+  fetchRecurringSummary,
+  markRecurringPaid,
   updateGoal,
+  updateRecurringRule,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import { formatCurrencyExact } from "@/lib/format";
@@ -27,6 +33,8 @@ import type {
   BudgetGoal,
   DashboardResponse,
   MLInsightsResponse,
+  RecurringRule,
+  RecurringSummary,
   SavingsGoal,
 } from "@/lib/types";
 
@@ -37,6 +45,7 @@ export default function BudgetsPage() {
   const [insights, setInsights] = useState<AIInsightsResponse | null>(null);
   const [budgets, setBudgets] = useState<BudgetGoal[]>([]);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [recurring, setRecurring] = useState<RecurringSummary | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Pop-ups
@@ -44,6 +53,8 @@ export default function BudgetsPage() {
   const [simOpen, setSimOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [txModalOpen, setTxModalOpen] = useState(false);
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const [editingBudget, setEditingBudget] = useState<{
     category: string;
     limit: number;
@@ -55,18 +66,20 @@ export default function BudgetsPage() {
       return;
     }
     try {
-      const [d, m, i, b, g] = await Promise.all([
+      const [d, m, i, b, g, r] = await Promise.all([
         fetchDashboard({ months: 12, forecastMonths: 4 }),
         fetchMLInsights(),
         fetchAIInsights(),
         fetchBudgets(),
         fetchGoals(),
+        fetchRecurringSummary(),
       ]);
       setDashboard(d);
       setMl(m);
       setInsights(i);
       setBudgets(b);
       setGoals(g);
+      setRecurring(r);
     } catch (err) {
       if (err instanceof Error && err.message === "UNAUTHORIZED") {
         router.replace("/login");
@@ -92,6 +105,32 @@ export default function BudgetsPage() {
 
   async function handleRemoveGoal(goalId: number) {
     await deleteGoal(goalId);
+    void loadAll();
+  }
+
+  async function handleDetectRecurring() {
+    setDetecting(true);
+    try {
+      const updated = await detectRecurringRules();
+      setRecurring(updated);
+    } finally {
+      setDetecting(false);
+    }
+  }
+
+  async function handleToggleRuleStatus(rule: RecurringRule) {
+    const nextStatus = rule.status === "active" ? "paused" : "active";
+    await updateRecurringRule(rule.id, { status: nextStatus });
+    void loadAll();
+  }
+
+  async function handleMarkPaid(ruleId: number) {
+    await markRecurringPaid(ruleId);
+    void loadAll();
+  }
+
+  async function handleDeleteRule(ruleId: number) {
+    await deleteRecurringRule(ruleId);
     void loadAll();
   }
 
@@ -261,6 +300,123 @@ export default function BudgetsPage() {
             </div>
           </div>
 
+          {/* Recurring Bills, EMIs & Subscriptions (Phase 2) */}
+          <div className="rounded-2xl border border-white/[0.07] bg-surface-container-low/85 p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-on-surface">
+                  <CalendarClock className="h-4 w-4 text-secondary" />
+                  Recurring Bills, EMIs &amp; Subscriptions
+                </h2>
+                <p className="mt-0.5 text-xs text-on-surface-variant">
+                  Due next 30d: <strong className="font-mono text-on-surface">{formatCurrencyExact(recurring?.upcoming_30d_total ?? 0)}</strong>
+                  {" · "}Monthly committed:{" "}
+                  <strong className="font-mono text-primary">{formatCurrencyExact(recurring?.monthly_committed_total ?? 0)}</strong>
+                  {(recurring?.emi_monthly_total ?? 0) > 0 && (
+                    <> · EMIs: <strong className="font-mono text-amber-300">{formatCurrencyExact(recurring?.emi_monthly_total ?? 0)}</strong></>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={detecting}
+                  onClick={() => void handleDetectRecurring()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-surface-container-lowest px-3 py-1.5 text-on-surface hover:border-secondary/50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 text-secondary ${detecting ? "animate-spin" : ""}`} />
+                  Detect from History
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecurringModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary-container px-3 py-1.5 font-semibold text-on-primary hover:bg-primary"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Bill / EMI
+                </button>
+              </div>
+            </div>
+
+            {!recurring || recurring.rules.length === 0 ? (
+              <p className="text-xs text-on-surface-variant">
+                No recurring rules tracked yet. Click &quot;Detect from History&quot; or add a bill/subscription.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {recurring.rules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className={`rounded-xl border border-white/[0.06] bg-surface-container-lowest p-4 text-xs ${
+                      rule.status !== "active" ? "opacity-60" : ""
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-on-surface">{rule.merchant}</span>
+                          {rule.is_emi && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] text-amber-300">
+                              EMI
+                            </span>
+                          )}
+                          <span className="rounded bg-surface-container-high px-1.5 py-0.5 font-mono text-[10px] text-on-surface-variant">
+                            {rule.cadence}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-mono text-[11px] text-on-surface-variant">
+                          {rule.category} · Due {rule.next_due_date} (
+                          {rule.days_until_due >= 0 ? `in ${rule.days_until_due}d` : `${Math.abs(rule.days_until_due)}d ago`})
+                        </p>
+                      </div>
+                      <span className="font-mono text-sm font-semibold text-on-surface">
+                        {formatCurrencyExact(rule.amount)}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between border-t border-white/[0.05] pt-2.5">
+                      <span className="font-mono text-[10px] text-outline">
+                        {rule.autopay_rail} · {rule.account_name ?? "Account"}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {rule.status === "active" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkPaid(rule.id)}
+                            className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary hover:bg-primary/20"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Mark Paid
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleRuleStatus(rule)}
+                          className="rounded p-1 text-on-surface-variant hover:text-secondary"
+                          title={rule.status === "active" ? "Pause" : "Resume"}
+                        >
+                          {rule.status === "active" ? (
+                            <PauseCircle className="h-3.5 w-3.5" />
+                          ) : (
+                            <PlayCircle className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteRule(rule.id)}
+                          className="rounded p-1 text-on-surface-variant hover:text-rose-400"
+                          title="Delete rule"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Connected Accounts & Payment Rails */}
           <div className="rounded-2xl border border-white/[0.07] bg-surface-container-low/85 p-6">
             <h2 className="mb-4 text-sm font-semibold text-on-surface">
@@ -321,12 +477,20 @@ export default function BudgetsPage() {
       />
 
       {dashboard && (
-        <TransactionModal
-          open={txModalOpen}
-          onClose={() => setTxModalOpen(false)}
-          accounts={dashboard.accounts}
-          onSuccess={() => void loadAll()}
-        />
+        <>
+          <TransactionModal
+            open={txModalOpen}
+            onClose={() => setTxModalOpen(false)}
+            accounts={dashboard.accounts}
+            onSuccess={() => void loadAll()}
+          />
+          <RecurringModal
+            open={recurringModalOpen}
+            onClose={() => setRecurringModalOpen(false)}
+            accounts={dashboard.accounts}
+            onCreated={() => void loadAll()}
+          />
+        </>
       )}
     </AppShell>
   );

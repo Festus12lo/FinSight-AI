@@ -353,6 +353,7 @@ class DashboardKPIs(BaseModel):
     emergency_runway_months: float
     foir_pct: float
     monthly_sip_total: float
+    upcoming_bills_30d: float = 0.0
 
 
 class DashboardResponse(BaseModel):
@@ -506,3 +507,55 @@ class AIChatResponse(BaseModel):
     answer: str
     suggested_questions: list[str]
     grounded_metrics: dict[str, str | float | int]
+
+
+# --- Recurring Bills, EMIs & Subscriptions (Phase 2) ---
+
+
+RecurringCadence = Literal["weekly", "monthly", "quarterly", "yearly"]
+RecurringStatus = Literal["active", "paused", "cancelled"]
+
+
+class RecurringRuleBase(BaseModel):
+    account_id: int
+    merchant: str = Field(..., min_length=1, max_length=140)
+    category: str = Field(..., min_length=1, max_length=64)
+    amount: float = Field(..., gt=0)
+    cadence: RecurringCadence = "monthly"
+    next_due_date: date
+    autopay_rail: str = Field(default="Auto-Debit", max_length=32)
+    is_emi: bool = False
+    status: RecurringStatus = "active"
+
+
+class RecurringRuleCreate(RecurringRuleBase):
+    pass
+
+
+class RecurringRuleUpdate(BaseModel):
+    account_id: int | None = None
+    merchant: str | None = Field(default=None, min_length=1, max_length=140)
+    category: str | None = Field(default=None, min_length=1, max_length=64)
+    amount: float | None = Field(default=None, gt=0)
+    cadence: RecurringCadence | None = None
+    next_due_date: date | None = None
+    autopay_rail: str | None = Field(default=None, max_length=32)
+    is_emi: bool | None = None
+    status: RecurringStatus | None = None
+
+
+class RecurringRuleRead(RecurringRuleBase):
+    id: int
+    account_name: str | None = None
+    days_until_due: int = 0
+    monthly_equivalent: float = 0.0
+    last_matched_tx_id: int | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RecurringSummaryResponse(BaseModel):
+    rules: list[RecurringRuleRead]
+    upcoming_30d_total: float
+    monthly_committed_total: float
+    emi_monthly_total: float
+    subscription_monthly_total: float
